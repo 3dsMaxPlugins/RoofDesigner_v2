@@ -11,6 +11,9 @@
 #include <iparamb2.h>
 #include <iparamm2.h>
 #include <maxtypes.h>
+#include <mnmesh.h>
+#include <polyobj.h>
+#include <objmode.h>
 
 extern TCHAR* GetString(int id);
 extern HINSTANCE hInstance;
