@@ -19,6 +19,8 @@
 #define IDS_EDGE_PICK_PROMPT            16
 #define IDS_UNDO_SAVE_EDGES             17
 #define IDS_UNDO_REMOVE_EDGES           18
+#define IDS_EDGE_COUNT                  19
+#define IDS_EDGE_TRIM                   20
 
 #define IDD_PANEL                       101
 #define IDD_EDGE_PANEL                  102
@@ -43,6 +45,9 @@
 #define IDC_EDGE_SAVE                   1016
 #define IDC_EDGE_REMOVE                 1017
 #define IDC_EDGE_STATUS                 1018
+#define IDC_EDGE_COUNT_EDIT             1019
+#define IDC_EDGE_COUNT_SPIN             1020
+#define IDC_EDGE_TRIM                   1021
 
 // Next default values for new objects
 //
@@ -50,7 +55,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1019
+#define _APS_NEXT_CONTROL_VALUE         1022
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

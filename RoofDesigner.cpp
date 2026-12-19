@@ -9,6 +9,7 @@
 
 #include "RoofDesigner.h"
 #include <map>
+#include <vector>
 
 #define RoofDesigner_CLASS_ID Class_ID(0x61f2c9cc, 0x18fdb2ed)
 
@@ -31,7 +32,9 @@ static const int   kHitLevel[]      = { 0,             SUBHIT_MNEDGES,  SUBHIT_M
 #define SELLEVEL_CHUNK 0x0100
 #define EDGESEL_CHUNK  0x0200
 #define FACESEL_CHUNK  0x0210
-#define EDGEPROPS_CHUNK 0x0300
+#define EDGEPROPS_CHUNK    0x0300 // v1: no count (files saved before Count existed)
+#define EDGEPROPS_V2_CHUNK 0x0310 // v2: adds count
+#define EDGEPROPS_V3_CHUNK 0x0320 // v3: adds trim (cut and cap)
 
 // Modifier stack icons (same ones Editable Poly uses)
 static GenSubObjType SOT_Edge(_T("Edge"), _T("CommandPanel/Modify/ModifierStack/EdgeStack"), 0);
@@ -47,6 +50,8 @@ struct EdgeProps
 {
 	int   node = -1;          // index into pb_edge_nodes, -1 = no object
 	float spacing = 30.0f;
+	int   count = 0;              // copies per edge; 0 = as many as fit at spacing
+	int   trim = 0;               // 1 = cut copies at the edge ends and cap the holes
 	float rot[3] = { 0, 0, 0 };    // radians
 	float offset[3] = { 0, 0, 0 }; // edge space: along, side, up
 };
@@ -208,6 +213,8 @@ private:
 	int EdgeNodeIndex(INode* node);
 	void LoadSelectedEdgeSettings();
 	void DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d);
+	bool PropsForEdge(int ei, RoofDesignerData* d, bool preview, const EdgeProps& panel, INode* panelNode,
+		const EdgeProps*& props, INode*& node);
 	Interval NodesValidity(TimeValue t);
 
 	IParamBlock2* pblock = nullptr; // Ref 0
@@ -417,6 +424,15 @@ static ParamBlockDesc2 roofdesigner_param_blk(
 	// Objects saved onto edges; no UI
 	pb_edge_nodes, _T("edgeObjects"), TYPE_INODE_TAB, 0, 0, IDS_EDGE_NODES,
 		p_end,
+	pb_edge_count, _T("edgeCount"), TYPE_INT, 0, IDS_EDGE_COUNT,
+		p_default, 0,
+		p_range, 0, 10000,
+		p_ui, map_edge, TYPE_SPINNER, EDITTYPE_INT, IDC_EDGE_COUNT_EDIT, IDC_EDGE_COUNT_SPIN, 1.0f,
+		p_end,
+	pb_edge_trim, _T("edgeCutAndCap"), TYPE_BOOL, 0, IDS_EDGE_TRIM,
+		p_default, FALSE,
+		p_ui, map_edge, TYPE_CHECKBUTTON, IDC_EDGE_TRIM,
+		p_end,
 
 	p_end
 );
@@ -530,6 +546,8 @@ EdgeProps RoofDesigner::PanelProps(TimeValue t)
 	EdgeProps p;
 	p.node      = -1; // filled in by the caller when saving
 	p.spacing   = pblock->GetFloat(pb_edge_spacing, t);
+	p.count     = pblock->GetInt(pb_edge_count, t);
+	p.trim      = pblock->GetInt(pb_edge_trim, t);
 	p.rot[0]    = pblock->GetFloat(pb_edge_rot_x, t);
 	p.rot[1]    = pblock->GetFloat(pb_edge_rot_y, t);
 	p.rot[2]    = pblock->GetFloat(pb_edge_rot_z, t);
@@ -601,8 +619,161 @@ namespace
 		return out.numv > 0;
 	}
 
-	// Edge frame: X along the edge, Z up from the roof surface, Y sideways
-	bool EdgeFrame(MNMesh& mesh, int ei, Point3& origin, Matrix3& frame, float& length)
+	// Converts each picked object to a mesh once per evaluation
+	class SourceMeshCache
+	{
+	public:
+		SourceMeshCache(TimeValue t, const MNMesh& roof) : t(t), roof(roof) {}
+
+		// nullptr if the object can't be used (not geometry, empty, ...)
+		const MNMesh* Get(INode* node)
+		{
+			auto it = meshes.find(node);
+			if (it == meshes.end())
+			{
+				MNMesh m;
+				if (!GetSourceMesh(node, t, roof, m))
+					m.Clear();
+				it = meshes.emplace(node, std::move(m)).first;
+			}
+			return it->second.numv > 0 ? &it->second : nullptr;
+		}
+
+	private:
+		TimeValue t;
+		const MNMesh& roof;
+		std::map<INode*, MNMesh> meshes;
+	};
+
+	// Positions of the copies along an edge, measured from its start.
+	//   count == 0: as many as fit at 'spacing' (at least one), centred
+	//   count  > 0: exactly 'count' copies 'spacing' apart, centred; they can
+	//               run past the edge ends if count * spacing is longer
+	std::vector<float> CopyPositions(float length, float spacing, int count)
+	{
+		if (spacing < 0.01f)
+			spacing = 0.01f;
+		if (count <= 0)
+		{
+			count = static_cast<int>(length / spacing);
+			if (count < 1)
+				count = 1;
+		}
+
+		const float start = (length - (count - 1) * spacing) * 0.5f;
+		std::vector<float> positions(count);
+		for (int k = 0; k < count; ++k)
+			positions[k] = start + k * spacing;
+		return positions;
+	}
+
+	// Rotation around the copy's pivot, then offset; both in edge space
+	Matrix3 CopyLocalTM(const EdgeProps& p)
+	{
+		Matrix3 tm; // identity
+		tm.RotateX(p.rot[0]);
+		tm.RotateY(p.rot[1]);
+		tm.RotateZ(p.rot[2]);
+		tm.Translate(Point3(p.offset[0], p.offset[1], p.offset[2]));
+		return tm;
+	}
+
+	// Delete every vertex no living face uses, so no loose points are left
+	// behind after cutting (a safety net after DeleteFlaggedFaces).
+	void RemoveUnusedVerts(MNMesh& m)
+	{
+		BitArray used(m.numv);
+		for (int fi = 0; fi < m.numf; ++fi)
+		{
+			const MNFace& f = m.f[fi];
+			if (f.GetFlag(MN_DEAD))
+				continue;
+			for (int c = 0; c < f.deg; ++c)
+				used.Set(f.vtx[c]);
+		}
+		bool any = false;
+		for (int vi = 0; vi < m.numv; ++vi)
+			if (!used[vi] && !m.v[vi].GetFlag(MN_DEAD))
+			{
+				m.v[vi].SetFlag(MN_DEAD);
+				any = true;
+			}
+		if (any)
+			m.CollapseDeadStructs();
+	}
+
+	// Cut a copy (given in edge space, edge from x = 0 to x = length) at the edge
+	// ends and cap the holes the cut leaves. Only the new holes are capped:
+	// borders the object already had stay open.
+	// Returns false if nothing of the copy is left on the edge.
+	bool CutAndCapToEdge(MNMesh& m, float length)
+	{
+		const float tol = 1e-3f;
+		const Box3 box = m.getBoundingBox();
+		if (box.pmax.x <= tol || box.pmin.x >= length - tol)
+			return false; // entirely beyond one end
+
+		const bool cutStart = box.pmin.x < -tol;
+		const bool cutEnd = box.pmax.x > length + tol;
+		if (!cutStart && !cutEnd)
+			return true; // fits; nothing to cut
+
+		// Slice only splits faces along the planes (as Edit Poly uses it); the
+		// faces beyond the edge ends are then deleted here.
+		if (cutEnd)
+		{
+			Point3 n(1.0f, 0.0f, 0.0f);
+			m.Slice(n, length, MNEPS, false, false);
+		}
+		if (cutStart)
+		{
+			Point3 n(-1.0f, 0.0f, 0.0f);
+			m.Slice(n, 0.0f, MNEPS, false, false);
+		}
+		// Mark the faces beyond the ends (face selection is free: it was cleared
+		// in GetSourceMesh) and delete them with their edges and vertices.
+		m.ClearFFlags(MN_SEL);
+		for (int fi = 0; fi < m.numf; ++fi)
+		{
+			MNFace& f = m.f[fi];
+			if (f.GetFlag(MN_DEAD) || f.deg == 0)
+				continue;
+			// After slicing, a face lies wholly on one side: its centre tells which
+			float cx = 0.0f;
+			for (int c = 0; c < f.deg; ++c)
+				cx += m.v[f.vtx[c]].p.x;
+			cx /= f.deg;
+			if ((cutStart && cx < 0.0f) || (cutEnd && cx > length))
+				f.SetFlag(MN_SEL);
+		}
+		m.DeleteFlaggedFaces(MN_SEL);
+		m.CollapseDeadStructs();
+		RemoveUnusedVerts(m);
+		if (m.numf == 0)
+			return false;
+
+		// Cap only the borders lying on the cut planes
+		m.ClearVFlags(MN_SEL);
+		for (int i = 0; i < m.numv; ++i)
+		{
+			const float x = m.v[i].p.x;
+			if ((cutStart && fabsf(x) < tol) || (cutEnd && fabsf(x - length) < tol))
+				m.v[i].SetFlag(MN_SEL);
+		}
+		MNMeshBorder border;
+		m.GetBorderFromSelectedVerts(border);
+		m.FillInBorders(&border);
+
+		m.ClearVFlags(MN_SEL);
+		m.ClearEFlags(MN_SEL);
+		m.ClearFFlags(MN_SEL);
+		m.CollapseDeadStructs();
+		return m.numf > 0;
+	}
+
+	// Edge frame: X along the edge, Z up from the roof surface, Y sideways,
+	// origin at the edge start
+	bool EdgeFrame(MNMesh& mesh, int ei, Matrix3& frame, float& length)
 	{
 		const MNEdge& e = mesh.e[ei];
 		const Point3 p1 = mesh.v[e.v1].p;
@@ -626,9 +797,29 @@ namespace
 		frame.SetRow(1, y);
 		frame.SetRow(2, z);
 		frame.SetRow(3, p1);
-		origin = p1;
 		return true;
 	}
+}
+
+// Settings and object for one edge: the panel values while previewing a
+// selected edge, otherwise the edge's saved settings. False if none apply.
+bool RoofDesigner::PropsForEdge(int ei, RoofDesignerData* d, bool preview, const EdgeProps& panel, INode* panelNode,
+	const EdgeProps*& props, INode*& node)
+{
+	if (preview && ei < d->edgeSel.GetSize() && d->edgeSel[ei])
+	{
+		props = &panel;
+		node = panelNode;
+	}
+	else
+	{
+		auto it = d->edgeProps.find(ei);
+		if (it == d->edgeProps.end())
+			return false;
+		props = &it->second;
+		node = EdgeNode(props->node);
+	}
+	return node != nullptr;
 }
 
 void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d)
@@ -638,75 +829,41 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 
 	// While editing at the Edge level, selected edges preview the panel values
 	const bool preview = ip && editMod == this && selLevel == SEL_EDGE;
-	INode* panelNode = preview ? pblock->GetINode(pb_edge_object, t) : nullptr;
 	const EdgeProps panel = PanelProps(t);
+	INode* panelNode = preview ? pblock->GetINode(pb_edge_object, t) : nullptr;
 
-	std::map<INode*, MNMesh> sources; // one converted mesh per object
+	SourceMeshCache sources(t, mesh);
 	MNMesh added;
 	bool any = false;
 
-	const int nume = mesh.nume;
-	for (int ei = 0; ei < nume; ++ei)
+	const int roofEdges = mesh.nume; // copies are appended later, so this stays the roof's count
+	for (int ei = 0; ei < roofEdges; ++ei)
 	{
 		if (mesh.e[ei].GetFlag(MN_DEAD))
 			continue;
 
 		const EdgeProps* props = nullptr;
 		INode* node = nullptr;
-		if (preview && ei < d->edgeSel.GetSize() && d->edgeSel[ei])
-		{
-			props = &panel;
-			node = panelNode;
-		}
-		else
-		{
-			auto it = d->edgeProps.find(ei);
-			if (it != d->edgeProps.end())
-			{
-				props = &it->second;
-				node = EdgeNode(props->node);
-			}
-		}
-		if (!props || !node)
+		if (!PropsForEdge(ei, d, preview, panel, panelNode, props, node))
 			continue;
 
-		auto src = sources.find(node);
-		if (src == sources.end())
-		{
-			MNMesh m;
-			if (!GetSourceMesh(node, t, mesh, m))
-				m.Clear();
-			src = sources.emplace(node, std::move(m)).first;
-		}
-		if (src->second.numv == 0)
-			continue;
-
-		Point3 origin;
+		const MNMesh* src = sources.Get(node);
 		Matrix3 frame;
 		float length;
-		if (!EdgeFrame(mesh, ei, origin, frame, length))
+		if (!src || !EdgeFrame(mesh, ei, frame, length))
 			continue;
 
-		// As many copies as fit at this spacing, centred on the edge
-		const float spacing = (props->spacing > 0.01f) ? props->spacing : 0.01f;
-		int count = static_cast<int>(length / spacing);
-		if (count < 1) count = 1;
-		const float start = (length - (count - 1) * spacing) * 0.5f;
-
-		// Rotation around the copy's pivot, then offset, both in edge space
-		Matrix3 local;
-		local.RotateX(props->rot[0]);
-		local.RotateY(props->rot[1]);
-		local.RotateZ(props->rot[2]);
-		local.Translate(Point3(props->offset[0], props->offset[1], props->offset[2]));
-
-		for (int k = 0; k < count; ++k)
+		const Matrix3 local = CopyLocalTM(*props);
+		for (float pos : CopyPositions(length, props->spacing, props->count))
 		{
 			Matrix3 place = local;
-			place.Translate(Point3(start + k * spacing, 0.0f, 0.0f));
-			MNMesh copy(src->second);
-			Matrix3 xfm = place * frame;
-			copy.Transform(xfm);
+			place.Translate(Point3(pos, 0.0f, 0.0f));
+
+			MNMesh copy(*src);
+			copy.Transform(place); // edge space
+			if (props->trim && !CutAndCapToEdge(copy, length))
+				continue;
+			copy.Transform(frame); // onto the roof
 			if (any) added += copy;
 			else { added = copy; any = true; }
 		}
@@ -925,6 +1082,8 @@ void RoofDesigner::LoadSelectedEdgeSettings()
 	theHold.Suspend();
 	pblock->SetValue(pb_edge_object, t, EdgeNode(found->node));
 	pblock->SetValue(pb_edge_spacing, t, found->spacing);
+	pblock->SetValue(pb_edge_count, t, found->count);
+	pblock->SetValue(pb_edge_trim, t, found->trim);
 	pblock->SetValue(pb_edge_rot_x, t, found->rot[0]);
 	pblock->SetValue(pb_edge_rot_y, t, found->rot[1]);
 	pblock->SetValue(pb_edge_rot_z, t, found->rot[2]);
@@ -1323,13 +1482,14 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 	d->faceSel.Save(isave);
 	isave->EndChunk();
 
-	// Per-edge settings: count, then for each: edge, node, spacing, rot[3], offset[3]
+	// Per-edge settings (v3): number of records, then for each:
+	// edge, node, spacing, count, trim, rot[3], offset[3]
 	if (!d->edgeProps.empty())
 	{
 		ULONG nb;
-		isave->BeginChunk(EDGEPROPS_CHUNK);
-		int count = static_cast<int>(d->edgeProps.size());
-		isave->Write(&count, sizeof(count), &nb);
+		isave->BeginChunk(EDGEPROPS_V3_CHUNK);
+		int records = static_cast<int>(d->edgeProps.size());
+		isave->Write(&records, sizeof(records), &nb);
 		for (const auto& kv : d->edgeProps)
 		{
 			int edge = kv.first;
@@ -1337,6 +1497,8 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 			isave->Write(&edge, sizeof(edge), &nb);
 			isave->Write(&p.node, sizeof(p.node), &nb);
 			isave->Write(&p.spacing, sizeof(p.spacing), &nb);
+			isave->Write(&p.count, sizeof(p.count), &nb);
+			isave->Write(&p.trim, sizeof(p.trim), &nb);
 			isave->Write(p.rot, sizeof(p.rot), &nb);
 			isave->Write(p.offset, sizeof(p.offset), &nb);
 		}
@@ -1346,18 +1508,24 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 	return IO_OK;
 }
 
-static IOResult LoadEdgeProps(ILoad* iload, EdgePropsMap& props)
+// version: 1 = no count/trim, 2 = adds count, 3 = adds trim.
+// Fields an older version lacks keep their defaults (count 0 = fit, trim off).
+static IOResult LoadEdgeProps(ILoad* iload, EdgePropsMap& props, int version)
 {
+	const bool hasCount = version >= 2;
+	const bool hasTrim = version >= 3;
 	ULONG nb;
-	int count = 0;
-	IOResult res = iload->Read(&count, sizeof(count), &nb);
-	for (int i = 0; i < count && res == IO_OK; ++i)
+	int records = 0;
+	IOResult res = iload->Read(&records, sizeof(records), &nb);
+	for (int i = 0; i < records && res == IO_OK; ++i)
 	{
 		int edge = 0;
 		EdgeProps p;
 		res = iload->Read(&edge, sizeof(edge), &nb);
 		if (res == IO_OK) res = iload->Read(&p.node, sizeof(p.node), &nb);
 		if (res == IO_OK) res = iload->Read(&p.spacing, sizeof(p.spacing), &nb);
+		if (res == IO_OK && hasCount) res = iload->Read(&p.count, sizeof(p.count), &nb);
+		if (res == IO_OK && hasTrim) res = iload->Read(&p.trim, sizeof(p.trim), &nb);
 		if (res == IO_OK) res = iload->Read(p.rot, sizeof(p.rot), &nb);
 		if (res == IO_OK) res = iload->Read(p.offset, sizeof(p.offset), &nb);
 		if (res == IO_OK) props[edge] = p;
@@ -1377,7 +1545,9 @@ IOResult RoofDesigner::LoadLocalData(ILoad* iload, LocalModData** pld)
 		{
 		case EDGESEL_CHUNK: res = d->edgeSel.Load(iload); break;
 		case FACESEL_CHUNK: res = d->faceSel.Load(iload); break;
-		case EDGEPROPS_CHUNK: res = LoadEdgeProps(iload, d->edgeProps); break;
+		case EDGEPROPS_CHUNK:    res = LoadEdgeProps(iload, d->edgeProps, 1); break;
+		case EDGEPROPS_V2_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 2); break;
+		case EDGEPROPS_V3_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 3); break;
 		}
 		iload->CloseChunk();
 		if (res != IO_OK)

@@ -39,4 +39,6 @@ enum
 	pb_edge_offset_y,   // offset sideways off the edge
 	pb_edge_offset_z,   // offset up from the roof surface
 	pb_edge_nodes,      // every object saved onto an edge (edges store an index into this)
+	pb_edge_count,      // copies per edge, placed pb_edge_spacing apart; 0 = as many as fit
+	pb_edge_trim,       // cut copies at the edge ends and cap the holes
 };

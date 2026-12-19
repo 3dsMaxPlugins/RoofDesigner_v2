@@ -19,42 +19,47 @@ BEGIN
 END
 
 // Shown only at the Edge sub-object level
-IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 228
+IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 270
 STYLE WS_CHILD | WS_VISIBLE
 FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
 BEGIN
-    GROUPBOX        "Object",IDC_STATIC,4,2,100,48
+    GROUPBOX        "Object",IDC_STATIC,4,2,100,90
     CONTROL         "Pick Object",IDC_EDGE_PICK,"CustButton",WS_TABSTOP,10,14,88,14
     LTEXT           "Spacing:",IDC_STATIC,10,34,34,8
     CONTROL         "",IDC_EDGE_SPACING_EDIT,"CustEdit",WS_TABSTOP,46,33,40,10
     CONTROL         "",IDC_EDGE_SPACING_SPIN,"SpinnerControl",0x0,87,33,7,10
+    LTEXT           "Count:",IDC_STATIC,10,47,34,8
+    CONTROL         "",IDC_EDGE_COUNT_EDIT,"CustEdit",WS_TABSTOP,46,46,40,10
+    CONTROL         "",IDC_EDGE_COUNT_SPIN,"SpinnerControl",0x0,87,46,7,10
+    LTEXT           "Count 0 = as many as fit",IDC_STATIC,10,60,88,8
+    CONTROL         "Cut && Cap at Edge Ends",IDC_EDGE_TRIM,"CustButton",WS_TABSTOP,10,72,88,14
 
-    GROUPBOX        "Rotation",IDC_STATIC,4,54,100,50
-    LTEXT           "X:",IDC_STATIC,10,66,34,8
-    CONTROL         "",IDC_EDGE_ROT_X_EDIT,"CustEdit",WS_TABSTOP,46,65,40,10
-    CONTROL         "",IDC_EDGE_ROT_X_SPIN,"SpinnerControl",0x0,87,65,7,10
-    LTEXT           "Y:",IDC_STATIC,10,78,34,8
-    CONTROL         "",IDC_EDGE_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,46,77,40,10
-    CONTROL         "",IDC_EDGE_ROT_Y_SPIN,"SpinnerControl",0x0,87,77,7,10
-    LTEXT           "Z:",IDC_STATIC,10,90,34,8
-    CONTROL         "",IDC_EDGE_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,46,89,40,10
-    CONTROL         "",IDC_EDGE_ROT_Z_SPIN,"SpinnerControl",0x0,87,89,7,10
+    GROUPBOX        "Rotation",IDC_STATIC,4,96,100,50
+    LTEXT           "X:",IDC_STATIC,10,108,34,8
+    CONTROL         "",IDC_EDGE_ROT_X_EDIT,"CustEdit",WS_TABSTOP,46,107,40,10
+    CONTROL         "",IDC_EDGE_ROT_X_SPIN,"SpinnerControl",0x0,87,107,7,10
+    LTEXT           "Y:",IDC_STATIC,10,120,34,8
+    CONTROL         "",IDC_EDGE_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,46,119,40,10
+    CONTROL         "",IDC_EDGE_ROT_Y_SPIN,"SpinnerControl",0x0,87,119,7,10
+    LTEXT           "Z:",IDC_STATIC,10,132,34,8
+    CONTROL         "",IDC_EDGE_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,46,131,40,10
+    CONTROL         "",IDC_EDGE_ROT_Z_SPIN,"SpinnerControl",0x0,87,131,7,10
 
-    GROUPBOX        "Offset",IDC_STATIC,4,108,100,50
-    LTEXT           "Along X:",IDC_STATIC,10,120,34,8
-    CONTROL         "",IDC_EDGE_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,46,119,40,10
-    CONTROL         "",IDC_EDGE_OFFSET_X_SPIN,"SpinnerControl",0x0,87,119,7,10
-    LTEXT           "Side Y:",IDC_STATIC,10,132,34,8
-    CONTROL         "",IDC_EDGE_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,46,131,40,10
-    CONTROL         "",IDC_EDGE_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,131,7,10
-    LTEXT           "Up Z:",IDC_STATIC,10,144,34,8
-    CONTROL         "",IDC_EDGE_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,46,143,40,10
-    CONTROL         "",IDC_EDGE_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,143,7,10
+    GROUPBOX        "Offset",IDC_STATIC,4,150,100,50
+    LTEXT           "Along X:",IDC_STATIC,10,162,34,8
+    CONTROL         "",IDC_EDGE_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,46,161,40,10
+    CONTROL         "",IDC_EDGE_OFFSET_X_SPIN,"SpinnerControl",0x0,87,161,7,10
+    LTEXT           "Side Y:",IDC_STATIC,10,174,34,8
+    CONTROL         "",IDC_EDGE_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,46,173,40,10
+    CONTROL         "",IDC_EDGE_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,173,7,10
+    LTEXT           "Up Z:",IDC_STATIC,10,186,34,8
+    CONTROL         "",IDC_EDGE_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,46,185,40,10
+    CONTROL         "",IDC_EDGE_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,185,7,10
 
-    GROUPBOX        "Shared Properties",IDC_STATIC,4,162,100,62
-    CONTROL         "Save to Selected Edges",IDC_EDGE_SAVE,"CustButton",WS_TABSTOP,10,174,88,14
-    CONTROL         "Remove from Selected",IDC_EDGE_REMOVE,"CustButton",WS_TABSTOP,10,191,88,14
-    LTEXT           "",IDC_EDGE_STATUS,10,209,88,10
+    GROUPBOX        "Shared Properties",IDC_STATIC,4,204,100,62
+    CONTROL         "Save to Selected Edges",IDC_EDGE_SAVE,"CustButton",WS_TABSTOP,10,216,88,14
+    CONTROL         "Remove from Selected",IDC_EDGE_REMOVE,"CustButton",WS_TABSTOP,10,233,88,14
+    LTEXT           "",IDC_EDGE_STATUS,10,251,88,10
 END
 
 // Shown only at the Polygon sub-object level
@@ -101,6 +106,8 @@ BEGIN
     IDS_EDGE_PICK_PROMPT    "Pick an object to distribute along the edges"
     IDS_UNDO_SAVE_EDGES     "Save Edge Properties"
     IDS_UNDO_REMOVE_EDGES   "Remove Edge Properties"
+    IDS_EDGE_COUNT          "Count"
+    IDS_EDGE_TRIM           "Cut and Cap at Edge Ends"
 END
 
 #endif    // English (U.S.) resources
