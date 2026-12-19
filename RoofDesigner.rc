@@ -1,0 +1,45 @@
+#include "resource.h"
+
+#define APSTUDIO_READONLY_SYMBOLS
+#include "winres.h"
+#undef APSTUDIO_READONLY_SYMBOLS
+
+#if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_ENU)
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+#pragma code_page(1252)
+
+/////////////////////////////////////////////////////////////////////////////
+// Dialog
+
+IDD_PANEL DIALOGEX 0, 0, 108, 30
+STYLE WS_CHILD | WS_VISIBLE
+FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
+BEGIN
+    CTEXT           "Roof Designer",IDC_STATIC,7,10,94,10
+END
+
+#ifdef APSTUDIO_INVOKED
+1 TEXTINCLUDE
+BEGIN
+    "resource.h\0"
+END
+
+2 TEXTINCLUDE
+BEGIN
+    "#include ""winres.h""\r\n"
+    "\0"
+END
+#endif    // APSTUDIO_INVOKED
+
+/////////////////////////////////////////////////////////////////////////////
+// String Table
+
+STRINGTABLE
+BEGIN
+    IDS_LIBDESCRIPTION      "RoofDesigner modifier"
+    IDS_CATEGORY            "Admonte"
+    IDS_CLASS_NAME          "RoofDesigner"
+    IDS_PARAMS              "Parameters"
+END
+
+#endif    // English (U.S.) resources

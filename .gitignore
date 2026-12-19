@@ -1,0 +1,39 @@
+# Build output
+bin/
+obj/
+x64/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+*.ipch
+*.aps
+*.ncb
+*.sdf
+*.opensdf
+
+# Build artifacts
+*.dlm
+*.dlo
+*.dll
+*.mui
+*.ln
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.obj
+*.res
+*.tlog
+*.log
+*.iobj
+*.ipdb
+
+# VS Code
+.vscode/
+
+# 3ds Max autobackups
+*.bak
