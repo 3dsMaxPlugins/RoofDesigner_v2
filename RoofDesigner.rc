@@ -18,6 +18,22 @@ BEGIN
     CTEXT           "Admonte Roof Designer",IDC_STATIC,7,10,94,10
 END
 
+// Shown only at the Edge sub-object level
+IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 30
+STYLE WS_CHILD | WS_VISIBLE
+FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
+BEGIN
+    CTEXT           "Edge controls go here",IDC_STATIC,7,10,94,10
+END
+
+// Shown only at the Polygon sub-object level
+IDD_POLY_PANEL DIALOGEX 0, 0, 108, 30
+STYLE WS_CHILD | WS_VISIBLE
+FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
+BEGIN
+    CTEXT           "Polygon controls go here",IDC_STATIC,7,10,94,10
+END
+
 #ifdef APSTUDIO_INVOKED
 1 TEXTINCLUDE
 BEGIN
@@ -40,6 +56,8 @@ BEGIN
     IDS_CATEGORY            "Admonte"
     IDS_CLASS_NAME          "Admonte Roof Designer"
     IDS_PARAMS              "Parameters"
+    IDS_EDGE_PARAMS         "Edge Parameters"
+    IDS_POLY_PARAMS         "Polygon Parameters"
 END
 
 #endif    // English (U.S.) resources

@@ -172,6 +172,8 @@ protected:
 
 private:
 	bool SelectionCenter(ModContext* mc, Point3& center);
+	void UpdateLevelRollout();
+	void DestroyLevelRollout();
 
 	IParamBlock2* pblock = nullptr; // Ref 0
 
@@ -179,11 +181,15 @@ private:
 	static IObjParam* ip;
 	static RoofDesigner* editMod;
 	static SelectModBoxCMode* selectMode;
+	static IParamMap2* levelMap;     // Edge or Polygon rollout currently shown
+	static int levelMapLevel;        // SelLevel that levelMap belongs to
 };
 
 IObjParam* RoofDesigner::ip = nullptr;
 RoofDesigner* RoofDesigner::editMod = nullptr;
 SelectModBoxCMode* RoofDesigner::selectMode = nullptr;
+IParamMap2* RoofDesigner::levelMap = nullptr;
+int RoofDesigner::levelMapLevel = SEL_OBJECT;
 
 //=============================================================================
 // Undo / redo of selection changes
@@ -249,14 +255,27 @@ ClassDesc2* GetRoofDesignerDesc()
 // Parameter block
 //=============================================================================
 
+// One parameter block, split over several rollouts (maps).
+// Only map_main is created automatically; the Edge and Polygon rollouts are
+// created and destroyed by UpdateLevelRollout() as the sub-object level changes.
 static ParamBlockDesc2 roofdesigner_param_blk(
 	roofdesigner_params, _T("params"), 0, GetRoofDesignerDesc(),
-	P_AUTO_CONSTRUCT + P_AUTO_UI, PBLOCK_REF,
-	// rollout
-	IDD_PANEL, IDS_PARAMS, 0, 0, nullptr,
+	P_AUTO_CONSTRUCT + P_AUTO_UI + P_MULTIMAP, PBLOCK_REF,
+	// automatic rollouts
+	1,
+	map_main, IDD_PANEL, IDS_PARAMS, 0, 0, nullptr,
 	// params go here
 	p_end
 );
+
+// Rollout used for each sub-object level (index = SelLevel)
+struct LevelRollout { int mapID; int dialogID; int titleID; };
+static const LevelRollout kLevelRollouts[] =
+{
+	{ -1,       0,              0               }, // object level: none
+	{ map_edge, IDD_EDGE_PANEL, IDS_EDGE_PARAMS },
+	{ map_poly, IDD_POLY_PANEL, IDS_POLY_PARAMS },
+};
 
 //=============================================================================
 // RoofDesigner
@@ -337,8 +356,9 @@ void RoofDesigner::BeginEditParams(IObjParam* iop, ULONG flags, Animatable* prev
 
 	GetRoofDesignerDesc()->BeginEditParams(ip, this, flags, prev);
 
-	// Restore the last used sub-object level
+	// Restore the last used sub-object level, and show its rollout
 	ip->SetSubObjectLevel(selLevel);
+	UpdateLevelRollout();
 
 	TimeValue t = ip->GetTime();
 	NotifyDependents(Interval(t, t), PART_ALL, REFMSG_BEGIN_EDIT);
@@ -348,6 +368,7 @@ void RoofDesigner::BeginEditParams(IObjParam* iop, ULONG flags, Animatable* prev
 
 void RoofDesigner::EndEditParams(IObjParam* iop, ULONG flags, Animatable* next)
 {
+	DestroyLevelRollout();
 	GetRoofDesignerDesc()->EndEditParams(iop, this, flags, next);
 
 	iop->DeleteMode(selectMode);
@@ -387,9 +408,38 @@ void RoofDesigner::ActivateSubobjSel(int level, XFormModes& modes)
 	if (level != SEL_OBJECT)
 		modes = XFormModes(nullptr, nullptr, nullptr, nullptr, nullptr, selectMode);
 
+	UpdateLevelRollout();
+
 	if (ip)
 		ip->PipeSelLevelChanged();
 	NotifyDependents(FOREVER, PART_SELECT | PART_DISPLAY | PART_SUBSEL_TYPE, REFMSG_CHANGE);
+}
+
+// Show the rollout that belongs to the current sub-object level
+void RoofDesigner::UpdateLevelRollout()
+{
+	if (!ip || editMod != this)
+		return;
+	if (levelMap && levelMapLevel == selLevel)
+		return; // already showing the right one
+
+	DestroyLevelRollout();
+
+	const LevelRollout& r = kLevelRollouts[selLevel];
+	if (r.mapID < 0)
+		return;
+
+	levelMap = CreateCPParamMap2(r.mapID, pblock, ip, hInstance,
+		MAKEINTRESOURCE(r.dialogID), GetString(r.titleID), 0);
+	levelMapLevel = selLevel;
+}
+
+void RoofDesigner::DestroyLevelRollout()
+{
+	if (levelMap)
+		DestroyCPParamMap2(levelMap);
+	levelMap = nullptr;
+	levelMapLevel = SEL_OBJECT;
 }
 
 void RoofDesigner::LocalDataChanged()

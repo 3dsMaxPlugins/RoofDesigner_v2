@@ -21,7 +21,12 @@ extern HINSTANCE hInstance;
 // Parameter block IDs
 enum { roofdesigner_params };
 
-// Parameter IDs (add new parameters to the end to keep saved files loadable)
+// Parameter map (rollout) IDs within the block.
+// map_main is always shown; map_edge / map_poly only at their sub-object level.
+enum { map_main, map_edge, map_poly };
+
+// Parameter IDs (add new parameters to the end to keep saved files loadable).
+// To show a parameter in a level rollout, give it   p_ui, map_edge, ...   (or map_poly).
 enum
 {
 };
