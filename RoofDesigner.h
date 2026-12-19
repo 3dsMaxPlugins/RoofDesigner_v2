@@ -29,4 +29,14 @@ enum { map_main, map_edge, map_poly };
 // To show a parameter in a level rollout, give it   p_ui, map_edge, ...   (or map_poly).
 enum
 {
+	// Edge rollout: the "shared" settings being edited
+	pb_edge_object,     // object distributed along the edge
+	pb_edge_spacing,    // distance between copies
+	pb_edge_rot_x,      // rotation of each copy around its pivot (edge space)
+	pb_edge_rot_y,
+	pb_edge_rot_z,
+	pb_edge_offset_x,   // offset along the edge
+	pb_edge_offset_y,   // offset sideways off the edge
+	pb_edge_offset_z,   // offset up from the roof surface
+	pb_edge_nodes,      // every object saved onto an edge (edges store an index into this)
 };

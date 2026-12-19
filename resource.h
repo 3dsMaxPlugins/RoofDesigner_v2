@@ -7,10 +7,42 @@
 #define IDS_PARAMS                      4
 #define IDS_EDGE_PARAMS                 5
 #define IDS_POLY_PARAMS                 6
+#define IDS_EDGE_OBJECT                 7
+#define IDS_EDGE_SPACING                8
+#define IDS_EDGE_ROT_X                  9
+#define IDS_EDGE_ROT_Y                  10
+#define IDS_EDGE_ROT_Z                  11
+#define IDS_EDGE_OFFSET_X               12
+#define IDS_EDGE_OFFSET_Y               13
+#define IDS_EDGE_OFFSET_Z               14
+#define IDS_EDGE_NODES                  15
+#define IDS_EDGE_PICK_PROMPT            16
+#define IDS_UNDO_SAVE_EDGES             17
+#define IDS_UNDO_REMOVE_EDGES           18
 
 #define IDD_PANEL                       101
 #define IDD_EDGE_PANEL                  102
 #define IDD_POLY_PANEL                  103
+
+// Edge rollout controls
+#define IDC_EDGE_PICK                   1001
+#define IDC_EDGE_SPACING_EDIT           1002
+#define IDC_EDGE_SPACING_SPIN           1003
+#define IDC_EDGE_ROT_X_EDIT             1004
+#define IDC_EDGE_ROT_X_SPIN             1005
+#define IDC_EDGE_ROT_Y_EDIT             1006
+#define IDC_EDGE_ROT_Y_SPIN             1007
+#define IDC_EDGE_ROT_Z_EDIT             1008
+#define IDC_EDGE_ROT_Z_SPIN             1009
+#define IDC_EDGE_OFFSET_X_EDIT          1010
+#define IDC_EDGE_OFFSET_X_SPIN          1011
+#define IDC_EDGE_OFFSET_Y_EDIT          1012
+#define IDC_EDGE_OFFSET_Y_SPIN          1013
+#define IDC_EDGE_OFFSET_Z_EDIT          1014
+#define IDC_EDGE_OFFSET_Z_SPIN          1015
+#define IDC_EDGE_SAVE                   1016
+#define IDC_EDGE_REMOVE                 1017
+#define IDC_EDGE_STATUS                 1018
 
 // Next default values for new objects
 //
@@ -18,7 +50,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1001
+#define _APS_NEXT_CONTROL_VALUE         1019
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
