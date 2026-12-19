@@ -20,10 +20,10 @@ public:
 	void DeleteThis() override { delete this; }
 
 	// From Animatable
-	const TCHAR* GetObjectName(bool localized) const override { return localized ? GetString(IDS_CLASS_NAME) : _T("RoofDesigner"); }
+	const TCHAR* GetObjectName(bool localized) const override { return localized ? GetString(IDS_CLASS_NAME) : _T("Admonte Roof Designer"); }
 	Class_ID ClassID() override { return RoofDesigner_CLASS_ID; }
 	SClass_ID SuperClassID() override { return OSM_CLASS_ID; }
-	void GetClassName(MSTR& s, bool localized) const override { s = localized ? GetString(IDS_CLASS_NAME) : _T("RoofDesigner"); }
+	void GetClassName(MSTR& s, bool localized) const override { s = localized ? GetString(IDS_CLASS_NAME) : _T("Admonte Roof Designer"); }
 
 	int NumSubs() override { return 1; }
 	Animatable* SubAnim(int /*i*/) override { return pblock; }
@@ -75,7 +75,7 @@ public:
 	int          IsPublic() override                       { return TRUE; }
 	void*        Create(BOOL /*loading*/ = FALSE) override { return new RoofDesigner(); }
 	const TCHAR* ClassName() override                      { return GetString(IDS_CLASS_NAME); }
-	const TCHAR* NonLocalizedClassName() override          { return _T("RoofDesigner"); }
+	const TCHAR* NonLocalizedClassName() override          { return _T("Admonte Roof Designer"); }
 	SClass_ID    SuperClassID() override                   { return OSM_CLASS_ID; }
 	Class_ID     ClassID() override                        { return RoofDesigner_CLASS_ID; }
 	const TCHAR* Category() override                       { return GetString(IDS_CATEGORY); }
