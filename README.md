@@ -16,6 +16,9 @@ places copies along the edges or over the polygons.
 
 - Spacing and Count. Count 0 fits as many copies as the edge allows; a fixed
   count is centred on the edge and can run past its ends.
+- Auto Spacing from Size: the spacing is the object's length along the edge,
+  so copies sit end to end. Overlap % makes neighbours overlap (as ridge caps
+  do); a negative value leaves gaps.
 - Rotation and Offset in edge space (along / side / up).
 - Cut & Cap at Edge Ends: copies that run past the edge are cut and the holes
   are closed.
@@ -23,6 +26,10 @@ places copies along the edges or over the polygons.
 **Polygon level** – fill polygons with a grid of copies (roof tiles).
 
 - Spacing X (along a row) and Spacing Y (between rows).
+- Auto Spacing from Size: Spacing X and Y are the object's width and length,
+  so copies sit edge to edge and fill the polygon. Overlap X % and Overlap Y %
+  make neighbours and rows overlap (as roof tiles do); negative values leave
+  gaps.
 - Row Stagger %: shifts every other row, for a brick or tile pattern.
 - Rows run horizontally and go up the slope, starting at the eave. Copies face
   along the polygon normal. Flat polygons use their longest side as the row
@@ -39,6 +46,9 @@ places copies along the edges or over the polygons.
   undone, and settings are kept in the .max file.
 - While you work at a level, the selected edges or polygons preview the
   current panel values.
+- Auto spacing measures the object as placed, with its Rotation applied: a
+  tile rotated 90° swaps width and length. While it is on, the manual Spacing
+  spinners are disabled.
 - Viewport Dummy Boxes: shows copies as boxes the size of the object to keep
   the viewport fast. Renders always use the real objects.
 
@@ -57,7 +67,8 @@ places copies along the edges or over the polygons.
 3. Go to the **Edge** or **Polygon** sub-object level.
 4. Click **Pick Object** and pick the object to distribute.
 5. Select edges or polygons and adjust the settings. The selection shows a
-   preview.
+   preview. For tiles and ridge caps, turn on **Auto Spacing from Size** and
+   set the overlap.
 6. Click **Save to Selected Edges** / **Save to Selected Polygons** to keep the
    result after you leave the level.
 
@@ -69,6 +80,7 @@ The modifier is `Admonte_Roof_Designer` (or `RoofDesigner`).
 |---|---|
 | `edgeObject` | `polyObject` |
 | `edgeSpacing`, `edgeCount` | `polySpacingX`, `polySpacingY`, `polyStagger` |
+| `edgeAutoSpacing`, `edgeOverlap` | `polyAutoSpacing`, `polyOverlapX`, `polyOverlapY` |
 | `edgeRotationX/Y/Z` | `polyRotationX/Y/Z` |
 | `edgeOffsetX/Y/Z` | `polyOffsetX/Y/Z` |
 | `edgeCutAndCap` | `polyCutAndCap` |
