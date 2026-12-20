@@ -21,6 +21,15 @@
 #define IDS_UNDO_REMOVE_EDGES           18
 #define IDS_EDGE_COUNT                  19
 #define IDS_EDGE_TRIM                   20
+#define IDS_POLY_OBJECT                 21
+#define IDS_POLY_SPACING_X              22
+#define IDS_POLY_SPACING_Y              23
+#define IDS_POLY_STAGGER                24
+#define IDS_POLY_NODES                  25
+#define IDS_POLY_PICK_PROMPT            26
+#define IDS_UNDO_SAVE_POLYS             27
+#define IDS_UNDO_REMOVE_POLYS           28
+#define IDS_POLY_TRIM                   29
 
 #define IDD_PANEL                       101
 #define IDD_EDGE_PANEL                  102
@@ -49,13 +58,38 @@
 #define IDC_EDGE_COUNT_SPIN             1020
 #define IDC_EDGE_TRIM                   1021
 
+// Polygon rollout controls
+#define IDC_POLY_PICK                   1022
+#define IDC_POLY_SPACING_X_EDIT         1023
+#define IDC_POLY_SPACING_X_SPIN         1024
+#define IDC_POLY_SPACING_Y_EDIT         1025
+#define IDC_POLY_SPACING_Y_SPIN         1026
+#define IDC_POLY_STAGGER_EDIT           1027
+#define IDC_POLY_STAGGER_SPIN           1028
+#define IDC_POLY_ROT_X_EDIT             1029
+#define IDC_POLY_ROT_X_SPIN             1030
+#define IDC_POLY_ROT_Y_EDIT             1031
+#define IDC_POLY_ROT_Y_SPIN             1032
+#define IDC_POLY_ROT_Z_EDIT             1033
+#define IDC_POLY_ROT_Z_SPIN             1034
+#define IDC_POLY_OFFSET_X_EDIT          1035
+#define IDC_POLY_OFFSET_X_SPIN          1036
+#define IDC_POLY_OFFSET_Y_EDIT          1037
+#define IDC_POLY_OFFSET_Y_SPIN          1038
+#define IDC_POLY_OFFSET_Z_EDIT          1039
+#define IDC_POLY_OFFSET_Z_SPIN          1040
+#define IDC_POLY_SAVE                   1041
+#define IDC_POLY_REMOVE                 1042
+#define IDC_POLY_STATUS                 1043
+#define IDC_POLY_TRIM                   1044
+
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1022
+#define _APS_NEXT_CONTROL_VALUE         1045
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
