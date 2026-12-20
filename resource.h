@@ -37,6 +37,8 @@
 #define IDS_POLY_OVERLAP_Y              34
 #define IDS_EDGE_AUTO_SPACING           35
 #define IDS_EDGE_OVERLAP                36
+#define IDS_EDGE_MTL_ID                 37
+#define IDS_POLY_MTL_ID                 38
 
 #define IDD_PANEL                       101
 #define IDD_EDGE_PANEL                  102
@@ -106,13 +108,19 @@
 #define IDC_EDGE_OVERLAP_EDIT           1053
 #define IDC_EDGE_OVERLAP_SPIN           1054
 
+// Material ID of the copies
+#define IDC_EDGE_MTL_ID_EDIT            1055
+#define IDC_EDGE_MTL_ID_SPIN            1056
+#define IDC_POLY_MTL_ID_EDIT            1057
+#define IDC_POLY_MTL_ID_SPIN            1058
+
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1055
+#define _APS_NEXT_CONTROL_VALUE         1059
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

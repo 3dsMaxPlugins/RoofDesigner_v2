@@ -21,7 +21,9 @@ places copies along the edges or over the polygons.
   do); a negative value leaves gaps.
 - Rotation and Offset in edge space (along / side / up).
 - Cut & Cap at Edge Ends: copies that run past the edge are cut and the holes
-  are closed.
+  are closed. Where two edges with copies meet (a hip meeting a ridge, a
+  corner of an eave), the cut is mitred along the bisector, so the copies of
+  the two edges meet without overlapping.
 
 **Polygon level** – fill polygons with a grid of copies (roof tiles).
 
@@ -33,10 +35,13 @@ places copies along the edges or over the polygons.
 - Row Stagger %: shifts every other row, for a brick or tile pattern.
 - Rows run horizontally and go up the slope, starting at the eave. Copies face
   along the polygon normal. Flat polygons use their longest side as the row
-  direction.
+  direction. "Horizontal" and "up" are the world's, so a rotated roof object
+  still gets level rows; the copies update when the roof (or its parent) is
+  rotated.
 - Rotation and Offset in polygon space (row / slope / up).
 - Cut & Cap at Border: copies that cross the polygon border are cut and the
-  holes are closed.
+  holes are closed. On concave (e.g. L-shaped) polygons the caps at inside
+  corners are split, so every cap is flat.
 
 **Both levels**
 
@@ -49,8 +54,16 @@ places copies along the edges or over the polygons.
 - Auto spacing measures the object as placed, with its Rotation applied: a
   tile rotated 90° swaps width and length. While it is on, the manual Spacing
   spinners are disabled.
+- Material ID: gives the copies one material ID, so a Multi/Sub-Object
+  material on the roof can give tiles and ridge caps their own materials.
+  0 keeps the picked object's own IDs.
+- The picked object's scale and rotation (as set on its node) are applied to
+  the copies; a mirrored object keeps its normals facing out.
+- Settings remember where their edge or polygon is. If edges or polygons are
+  added or deleted below the modifier, the settings follow them to their new
+  numbers.
 - Viewport Dummy Boxes: shows copies as boxes the size of the object to keep
-  the viewport fast. Renders always use the real objects.
+  the viewport fast. Renders and ActiveShade always use the real objects.
 
 ## Installing
 
@@ -71,6 +84,9 @@ places copies along the edges or over the polygons.
    set the overlap.
 6. Click **Save to Selected Edges** / **Save to Selected Polygons** to keep the
    result after you leave the level.
+7. To give tiles and ridge caps their own materials, assign a
+   Multi/Sub-Object material to the roof and set a different **Material ID**
+   for each level before saving.
 
 ## MAXScript
 
@@ -84,6 +100,7 @@ The modifier is `Admonte_Roof_Designer` (or `RoofDesigner`).
 | `edgeRotationX/Y/Z` | `polyRotationX/Y/Z` |
 | `edgeOffsetX/Y/Z` | `polyOffsetX/Y/Z` |
 | `edgeCutAndCap` | `polyCutAndCap` |
+| `edgeMaterialID` | `polyMaterialID` |
 | `edgeShowDummies` | `polyShowDummies` |
 
 ## Building
@@ -104,13 +121,13 @@ file.
 
 ## Limitations
 
-- Settings are stored per edge and polygon number. Changing the roof's
-  topology below the modifier can move them to other edges or polygons.
-- Copies become part of the roof mesh and take the roof's material.
-- Edge cuts are square, not mitred.
-- On concave (e.g. L-shaped) polygons, a copy cut at an inside corner gets a
-  bent cap.
-- "Up the slope" uses the roof object's own Z axis.
-- The picked object's own scale and rotation are not applied to the copies;
-  only its pivot offset is.
-- Interactive renderers (ActiveShade, IPR) may show the dummy boxes.
+- Settings find their edge or polygon by its position. If the topology below
+  the modifier changes *and* that edge or polygon moves in the same edit, the
+  settings stay on the old number.
+- Copies are part of the roof mesh: they use the roof's material, chosen per
+  copy through Material ID.
+- Edge cuts are mitred only where edges with copies meet; at a vertex where
+  three or more such edges meet, an edge is mitred against the one that
+  continues it most directly.
+- Interactive renderers that don't run through ActiveShade (e.g. a renderer's
+  own IPR window) may still show the dummy boxes; turn the dummies off there.

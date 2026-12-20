@@ -71,4 +71,8 @@ enum
 	// Edge rollout: automatic spacing
 	pb_edge_auto_spacing, // spacing from the object's length along the edge (copies end to end)
 	pb_edge_overlap,      // with auto spacing: overlap of neighbours, % of the object's length
+
+	// Material ID given to the copies (1-based; 0 = keep the object's own IDs)
+	pb_edge_mtl_id,
+	pb_poly_mtl_id,
 };
