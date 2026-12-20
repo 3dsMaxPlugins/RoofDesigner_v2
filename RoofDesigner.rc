@@ -19,100 +19,111 @@ BEGIN
 END
 
 // Shown only at the Edge sub-object level
-IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 300
+IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 330
 STYLE WS_CHILD | WS_VISIBLE
 FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
 BEGIN
-    GROUPBOX        "Object",IDC_STATIC,4,2,100,90
+    GROUPBOX        "Object",IDC_STATIC,4,2,100,120
     CONTROL         "Pick Object",IDC_EDGE_PICK,"CustButton",WS_TABSTOP,10,14,88,14
-    LTEXT           "Spacing:",IDC_STATIC,10,34,34,8
-    CONTROL         "",IDC_EDGE_SPACING_EDIT,"CustEdit",WS_TABSTOP,46,33,40,10
-    CONTROL         "",IDC_EDGE_SPACING_SPIN,"SpinnerControl",0x0,87,33,7,10
-    LTEXT           "Count:",IDC_STATIC,10,47,34,8
-    CONTROL         "",IDC_EDGE_COUNT_EDIT,"CustEdit",WS_TABSTOP,46,46,40,10
-    CONTROL         "",IDC_EDGE_COUNT_SPIN,"SpinnerControl",0x0,87,46,7,10
-    LTEXT           "Count 0 = as many as fit",IDC_STATIC,10,60,88,8
-    CONTROL         "Cut && Cap at Edge Ends",IDC_EDGE_TRIM,"CustButton",WS_TABSTOP,10,72,88,14
+    CONTROL         "Auto Spacing from Size",IDC_EDGE_AUTO_SPACING,"CustButton",WS_TABSTOP,10,31,88,14
+    LTEXT           "Spacing:",IDC_STATIC,10,51,36,8
+    CONTROL         "",IDC_EDGE_SPACING_EDIT,"CustEdit",WS_TABSTOP,48,50,38,10
+    CONTROL         "",IDC_EDGE_SPACING_SPIN,"SpinnerControl",0x0,87,50,7,10
+    LTEXT           "Overlap %:",IDC_STATIC,10,64,36,8
+    CONTROL         "",IDC_EDGE_OVERLAP_EDIT,"CustEdit",WS_TABSTOP,48,63,38,10
+    CONTROL         "",IDC_EDGE_OVERLAP_SPIN,"SpinnerControl",0x0,87,63,7,10
+    LTEXT           "Count:",IDC_STATIC,10,77,36,8
+    CONTROL         "",IDC_EDGE_COUNT_EDIT,"CustEdit",WS_TABSTOP,48,76,38,10
+    CONTROL         "",IDC_EDGE_COUNT_SPIN,"SpinnerControl",0x0,87,76,7,10
+    LTEXT           "Count 0 = as many as fit",IDC_STATIC,10,90,88,8
+    CONTROL         "Cut && Cap at Edge Ends",IDC_EDGE_TRIM,"CustButton",WS_TABSTOP,10,102,88,14
 
-    GROUPBOX        "Rotation",IDC_STATIC,4,96,100,50
-    LTEXT           "X:",IDC_STATIC,10,108,34,8
-    CONTROL         "",IDC_EDGE_ROT_X_EDIT,"CustEdit",WS_TABSTOP,46,107,40,10
-    CONTROL         "",IDC_EDGE_ROT_X_SPIN,"SpinnerControl",0x0,87,107,7,10
-    LTEXT           "Y:",IDC_STATIC,10,120,34,8
-    CONTROL         "",IDC_EDGE_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,46,119,40,10
-    CONTROL         "",IDC_EDGE_ROT_Y_SPIN,"SpinnerControl",0x0,87,119,7,10
-    LTEXT           "Z:",IDC_STATIC,10,132,34,8
-    CONTROL         "",IDC_EDGE_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,46,131,40,10
-    CONTROL         "",IDC_EDGE_ROT_Z_SPIN,"SpinnerControl",0x0,87,131,7,10
+    GROUPBOX        "Rotation",IDC_STATIC,4,126,100,50
+    LTEXT           "X:",IDC_STATIC,10,138,34,8
+    CONTROL         "",IDC_EDGE_ROT_X_EDIT,"CustEdit",WS_TABSTOP,48,137,38,10
+    CONTROL         "",IDC_EDGE_ROT_X_SPIN,"SpinnerControl",0x0,87,137,7,10
+    LTEXT           "Y:",IDC_STATIC,10,150,34,8
+    CONTROL         "",IDC_EDGE_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,48,149,38,10
+    CONTROL         "",IDC_EDGE_ROT_Y_SPIN,"SpinnerControl",0x0,87,149,7,10
+    LTEXT           "Z:",IDC_STATIC,10,162,34,8
+    CONTROL         "",IDC_EDGE_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,48,161,38,10
+    CONTROL         "",IDC_EDGE_ROT_Z_SPIN,"SpinnerControl",0x0,87,161,7,10
 
-    GROUPBOX        "Offset",IDC_STATIC,4,150,100,50
-    LTEXT           "Along X:",IDC_STATIC,10,162,34,8
-    CONTROL         "",IDC_EDGE_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,46,161,40,10
-    CONTROL         "",IDC_EDGE_OFFSET_X_SPIN,"SpinnerControl",0x0,87,161,7,10
-    LTEXT           "Side Y:",IDC_STATIC,10,174,34,8
-    CONTROL         "",IDC_EDGE_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,46,173,40,10
-    CONTROL         "",IDC_EDGE_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,173,7,10
-    LTEXT           "Up Z:",IDC_STATIC,10,186,34,8
-    CONTROL         "",IDC_EDGE_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,46,185,40,10
-    CONTROL         "",IDC_EDGE_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,185,7,10
+    GROUPBOX        "Offset",IDC_STATIC,4,180,100,50
+    LTEXT           "Along X:",IDC_STATIC,10,192,36,8
+    CONTROL         "",IDC_EDGE_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,48,191,38,10
+    CONTROL         "",IDC_EDGE_OFFSET_X_SPIN,"SpinnerControl",0x0,87,191,7,10
+    LTEXT           "Side Y:",IDC_STATIC,10,204,36,8
+    CONTROL         "",IDC_EDGE_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,48,203,38,10
+    CONTROL         "",IDC_EDGE_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,203,7,10
+    LTEXT           "Up Z:",IDC_STATIC,10,216,36,8
+    CONTROL         "",IDC_EDGE_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,48,215,38,10
+    CONTROL         "",IDC_EDGE_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,215,7,10
 
-    GROUPBOX        "Shared Properties",IDC_STATIC,4,204,100,62
-    CONTROL         "Save to Selected Edges",IDC_EDGE_SAVE,"CustButton",WS_TABSTOP,10,216,88,14
-    CONTROL         "Remove from Selected",IDC_EDGE_REMOVE,"CustButton",WS_TABSTOP,10,233,88,14
-    LTEXT           "",IDC_EDGE_STATUS,10,251,88,10
+    GROUPBOX        "Shared Properties",IDC_STATIC,4,234,100,62
+    CONTROL         "Save to Selected Edges",IDC_EDGE_SAVE,"CustButton",WS_TABSTOP,10,246,88,14
+    CONTROL         "Remove from Selected",IDC_EDGE_REMOVE,"CustButton",WS_TABSTOP,10,263,88,14
+    LTEXT           "",IDC_EDGE_STATUS,10,281,88,10
 
-    GROUPBOX        "Display",IDC_STATIC,4,270,100,26
-    CONTROL         "Viewport Dummy Boxes",IDC_EDGE_PROXY,"CustButton",WS_TABSTOP,10,280,88,14
+    GROUPBOX        "Display",IDC_STATIC,4,300,100,26
+    CONTROL         "Viewport Dummy Boxes",IDC_EDGE_PROXY,"CustButton",WS_TABSTOP,10,310,88,14
 END
 
 // Shown only at the Polygon sub-object level
-IDD_POLY_PANEL DIALOGEX 0, 0, 108, 313
+IDD_POLY_PANEL DIALOGEX 0, 0, 108, 368
 STYLE WS_CHILD | WS_VISIBLE
 FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
 BEGIN
-    GROUPBOX        "Object",IDC_STATIC,4,2,100,103
+    GROUPBOX        "Object",IDC_STATIC,4,2,100,158
     CONTROL         "Pick Object",IDC_POLY_PICK,"CustButton",WS_TABSTOP,10,14,88,14
-    LTEXT           "Spacing X:",IDC_STATIC,10,34,36,8
-    CONTROL         "",IDC_POLY_SPACING_X_EDIT,"CustEdit",WS_TABSTOP,48,33,38,10
-    CONTROL         "",IDC_POLY_SPACING_X_SPIN,"SpinnerControl",0x0,87,33,7,10
-    LTEXT           "Spacing Y:",IDC_STATIC,10,47,36,8
-    CONTROL         "",IDC_POLY_SPACING_Y_EDIT,"CustEdit",WS_TABSTOP,48,46,38,10
-    CONTROL         "",IDC_POLY_SPACING_Y_SPIN,"SpinnerControl",0x0,87,46,7,10
-    LTEXT           "Stagger %:",IDC_STATIC,10,60,36,8
-    CONTROL         "",IDC_POLY_STAGGER_EDIT,"CustEdit",WS_TABSTOP,48,59,38,10
-    CONTROL         "",IDC_POLY_STAGGER_SPIN,"SpinnerControl",0x0,87,59,7,10
-    LTEXT           "X along rows, Y up the slope; rows start at the eave",IDC_STATIC,10,72,88,16
-    CONTROL         "Cut && Cap at Border",IDC_POLY_TRIM,"CustButton",WS_TABSTOP,10,87,88,14
+    CONTROL         "Auto Spacing from Size",IDC_POLY_AUTO_SPACING,"CustButton",WS_TABSTOP,10,31,88,14
+    LTEXT           "Spacing X:",IDC_STATIC,10,51,36,8
+    CONTROL         "",IDC_POLY_SPACING_X_EDIT,"CustEdit",WS_TABSTOP,48,50,38,10
+    CONTROL         "",IDC_POLY_SPACING_X_SPIN,"SpinnerControl",0x0,87,50,7,10
+    LTEXT           "Spacing Y:",IDC_STATIC,10,64,36,8
+    CONTROL         "",IDC_POLY_SPACING_Y_EDIT,"CustEdit",WS_TABSTOP,48,63,38,10
+    CONTROL         "",IDC_POLY_SPACING_Y_SPIN,"SpinnerControl",0x0,87,63,7,10
+    LTEXT           "Overlap X %:",IDC_STATIC,10,77,38,8
+    CONTROL         "",IDC_POLY_OVERLAP_X_EDIT,"CustEdit",WS_TABSTOP,48,76,38,10
+    CONTROL         "",IDC_POLY_OVERLAP_X_SPIN,"SpinnerControl",0x0,87,76,7,10
+    LTEXT           "Overlap Y %:",IDC_STATIC,10,90,38,8
+    CONTROL         "",IDC_POLY_OVERLAP_Y_EDIT,"CustEdit",WS_TABSTOP,48,89,38,10
+    CONTROL         "",IDC_POLY_OVERLAP_Y_SPIN,"SpinnerControl",0x0,87,89,7,10
+    LTEXT           "Stagger %:",IDC_STATIC,10,103,36,8
+    CONTROL         "",IDC_POLY_STAGGER_EDIT,"CustEdit",WS_TABSTOP,48,102,38,10
+    CONTROL         "",IDC_POLY_STAGGER_SPIN,"SpinnerControl",0x0,87,102,7,10
+    LTEXT           "X along rows, Y up the slope; rows start at the eave",IDC_STATIC,10,116,88,24
+    CONTROL         "Cut && Cap at Border",IDC_POLY_TRIM,"CustButton",WS_TABSTOP,10,141,88,14
 
-    GROUPBOX        "Rotation",IDC_STATIC,4,109,100,50
-    LTEXT           "X:",IDC_STATIC,10,121,34,8
-    CONTROL         "",IDC_POLY_ROT_X_EDIT,"CustEdit",WS_TABSTOP,48,120,38,10
-    CONTROL         "",IDC_POLY_ROT_X_SPIN,"SpinnerControl",0x0,87,120,7,10
-    LTEXT           "Y:",IDC_STATIC,10,133,34,8
-    CONTROL         "",IDC_POLY_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,48,132,38,10
-    CONTROL         "",IDC_POLY_ROT_Y_SPIN,"SpinnerControl",0x0,87,132,7,10
-    LTEXT           "Z:",IDC_STATIC,10,145,34,8
-    CONTROL         "",IDC_POLY_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,48,144,38,10
-    CONTROL         "",IDC_POLY_ROT_Z_SPIN,"SpinnerControl",0x0,87,144,7,10
+    GROUPBOX        "Rotation",IDC_STATIC,4,164,100,50
+    LTEXT           "X:",IDC_STATIC,10,176,34,8
+    CONTROL         "",IDC_POLY_ROT_X_EDIT,"CustEdit",WS_TABSTOP,48,175,38,10
+    CONTROL         "",IDC_POLY_ROT_X_SPIN,"SpinnerControl",0x0,87,175,7,10
+    LTEXT           "Y:",IDC_STATIC,10,188,34,8
+    CONTROL         "",IDC_POLY_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,48,187,38,10
+    CONTROL         "",IDC_POLY_ROT_Y_SPIN,"SpinnerControl",0x0,87,187,7,10
+    LTEXT           "Z:",IDC_STATIC,10,200,34,8
+    CONTROL         "",IDC_POLY_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,48,199,38,10
+    CONTROL         "",IDC_POLY_ROT_Z_SPIN,"SpinnerControl",0x0,87,199,7,10
 
-    GROUPBOX        "Offset",IDC_STATIC,4,163,100,50
-    LTEXT           "Row X:",IDC_STATIC,10,175,36,8
-    CONTROL         "",IDC_POLY_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,48,174,38,10
-    CONTROL         "",IDC_POLY_OFFSET_X_SPIN,"SpinnerControl",0x0,87,174,7,10
-    LTEXT           "Slope Y:",IDC_STATIC,10,187,36,8
-    CONTROL         "",IDC_POLY_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,48,186,38,10
-    CONTROL         "",IDC_POLY_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,186,7,10
-    LTEXT           "Up Z:",IDC_STATIC,10,199,36,8
-    CONTROL         "",IDC_POLY_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,48,198,38,10
-    CONTROL         "",IDC_POLY_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,198,7,10
+    GROUPBOX        "Offset",IDC_STATIC,4,218,100,50
+    LTEXT           "Row X:",IDC_STATIC,10,230,36,8
+    CONTROL         "",IDC_POLY_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,48,229,38,10
+    CONTROL         "",IDC_POLY_OFFSET_X_SPIN,"SpinnerControl",0x0,87,229,7,10
+    LTEXT           "Slope Y:",IDC_STATIC,10,242,36,8
+    CONTROL         "",IDC_POLY_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,48,241,38,10
+    CONTROL         "",IDC_POLY_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,241,7,10
+    LTEXT           "Up Z:",IDC_STATIC,10,254,36,8
+    CONTROL         "",IDC_POLY_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,48,253,38,10
+    CONTROL         "",IDC_POLY_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,253,7,10
 
-    GROUPBOX        "Shared Properties",IDC_STATIC,4,217,100,62
-    CONTROL         "Save to Selected Polygons",IDC_POLY_SAVE,"CustButton",WS_TABSTOP,10,229,88,14
-    CONTROL         "Remove from Selected",IDC_POLY_REMOVE,"CustButton",WS_TABSTOP,10,246,88,14
-    LTEXT           "",IDC_POLY_STATUS,10,264,88,10
+    GROUPBOX        "Shared Properties",IDC_STATIC,4,272,100,62
+    CONTROL         "Save to Selected Polygons",IDC_POLY_SAVE,"CustButton",WS_TABSTOP,10,284,88,14
+    CONTROL         "Remove from Selected",IDC_POLY_REMOVE,"CustButton",WS_TABSTOP,10,301,88,14
+    LTEXT           "",IDC_POLY_STATUS,10,319,88,10
 
-    GROUPBOX        "Display",IDC_STATIC,4,283,100,26
-    CONTROL         "Viewport Dummy Boxes",IDC_POLY_PROXY,"CustButton",WS_TABSTOP,10,293,88,14
+    GROUPBOX        "Display",IDC_STATIC,4,338,100,26
+    CONTROL         "Viewport Dummy Boxes",IDC_POLY_PROXY,"CustButton",WS_TABSTOP,10,348,88,14
 END
 
 #ifdef APSTUDIO_INVOKED
@@ -164,6 +175,11 @@ BEGIN
     IDS_POLY_TRIM           "Cut and Cap at Polygon Border"
     IDS_EDGE_PROXY          "Edge Viewport Dummies"
     IDS_POLY_PROXY          "Polygon Viewport Dummies"
+    IDS_POLY_AUTO_SPACING   "Auto Spacing from Size"
+    IDS_POLY_OVERLAP_X      "Overlap X"
+    IDS_POLY_OVERLAP_Y      "Overlap Y"
+    IDS_EDGE_AUTO_SPACING   "Edge Auto Spacing from Size"
+    IDS_EDGE_OVERLAP        "Edge Overlap"
 END
 
 #endif    // English (U.S.) resources

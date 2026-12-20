@@ -32,6 +32,11 @@
 #define IDS_POLY_TRIM                   29
 #define IDS_EDGE_PROXY                  30
 #define IDS_POLY_PROXY                  31
+#define IDS_POLY_AUTO_SPACING           32
+#define IDS_POLY_OVERLAP_X              33
+#define IDS_POLY_OVERLAP_Y              34
+#define IDS_EDGE_AUTO_SPACING           35
+#define IDS_EDGE_OVERLAP                36
 
 #define IDD_PANEL                       101
 #define IDD_EDGE_PANEL                  102
@@ -89,13 +94,25 @@
 #define IDC_EDGE_PROXY                  1045
 #define IDC_POLY_PROXY                  1046
 
+// Polygon rollout: automatic spacing
+#define IDC_POLY_AUTO_SPACING           1047
+#define IDC_POLY_OVERLAP_X_EDIT         1048
+#define IDC_POLY_OVERLAP_X_SPIN         1049
+#define IDC_POLY_OVERLAP_Y_EDIT         1050
+#define IDC_POLY_OVERLAP_Y_SPIN         1051
+
+// Edge rollout: automatic spacing
+#define IDC_EDGE_AUTO_SPACING           1052
+#define IDC_EDGE_OVERLAP_EDIT           1053
+#define IDC_EDGE_OVERLAP_SPIN           1054
+
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1047
+#define _APS_NEXT_CONTROL_VALUE         1055
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
