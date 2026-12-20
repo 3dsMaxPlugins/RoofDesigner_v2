@@ -62,4 +62,13 @@ enum
 	// (faster); renders always get the real objects
 	pb_edge_proxy,      // for every edge copy
 	pb_poly_proxy,      // for every polygon copy
+
+	// Polygon rollout: automatic spacing
+	pb_poly_auto_spacing, // spacing from the object's size (copies edge to edge)
+	pb_poly_overlap_x,    // with auto spacing: overlap of neighbours in a row, % of the object's width
+	pb_poly_overlap_y,    // with auto spacing: overlap of rows, % of the object's length
+
+	// Edge rollout: automatic spacing
+	pb_edge_auto_spacing, // spacing from the object's length along the edge (copies end to end)
+	pb_edge_overlap,      // with auto spacing: overlap of neighbours, % of the object's length
 };

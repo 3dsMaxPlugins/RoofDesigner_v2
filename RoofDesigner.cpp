@@ -38,7 +38,9 @@ static const int   kHitLevel[]      = { 0,             SUBHIT_MNEDGES,  SUBHIT_M
 #define EDGEPROPS_CHUNK    0x0300 // v1: no count (files saved before Count existed)
 #define EDGEPROPS_V2_CHUNK 0x0310 // v2: adds count
 #define EDGEPROPS_V3_CHUNK 0x0320 // v3: adds trim (cut and cap)
-#define POLYPROPS_CHUNK    0x0400
+#define EDGEPROPS_V4_CHUNK 0x0330 // v4: adds auto spacing and overlap
+#define POLYPROPS_CHUNK    0x0400 // v1
+#define POLYPROPS_V2_CHUNK 0x0410 // v2: adds auto spacing and overlap
 
 // Modifier stack icons (same ones Editable Poly uses)
 static GenSubObjType SOT_Edge(_T("Edge"), _T("CommandPanel/Modify/ModifierStack/EdgeStack"), 0);
@@ -58,6 +60,8 @@ struct EdgeProps
 	int   trim = 0;               // 1 = cut copies at the edge ends and cap the holes
 	float rot[3] = { 0, 0, 0 };    // radians
 	float offset[3] = { 0, 0, 0 }; // edge space: along, side, up
+	int   autoSpacing = 0;         // 1 = spacing from the object's length (spacing ignored)
+	float overlap = 0.0f;          // with autoSpacing: % of the object's length
 };
 
 using EdgePropsMap = std::map<int, EdgeProps>; // edge index -> settings
@@ -74,6 +78,8 @@ struct PolyProps
 	int   trim = 0;                    // 1 = cut copies at the polygon border and cap the holes
 	float rot[3] = { 0, 0, 0 };        // radians
 	float offset[3] = { 0, 0, 0 };     // polygon space: row, slope, up
+	int   autoSpacing = 0;             // 1 = spacing from the object's size (spacing[] ignored)
+	float overlap[2] = { 0.0f, 0.0f }; // with autoSpacing: % of the object's width / length
 };
 
 using PolyPropsMap = std::map<int, PolyProps>; // face index -> settings
@@ -243,6 +249,7 @@ protected:
 private:
 	bool SelectionCenter(ModContext* mc, Point3& center);
 	void UpdateLevelRollout();
+	void UpdateLevelControls(); // enable the spinners that apply (manual vs. auto spacing)
 	void DestroyLevelRollout();
 
 	// Objects saved onto edges / polygons are kept in a node table
@@ -565,6 +572,33 @@ static ParamBlockDesc2 roofdesigner_param_blk(
 		p_ui, map_poly, TYPE_CHECKBUTTON, IDC_POLY_PROXY,
 		p_end,
 
+	// --- Polygon rollout: automatic spacing ---
+	pb_poly_auto_spacing, _T("polyAutoSpacing"), TYPE_BOOL, 0, IDS_POLY_AUTO_SPACING,
+		p_default, FALSE,
+		p_ui, map_poly, TYPE_CHECKBUTTON, IDC_POLY_AUTO_SPACING,
+		p_end,
+	pb_poly_overlap_x, _T("polyOverlapX"), TYPE_FLOAT, 0, IDS_POLY_OVERLAP_X,
+		p_default, 0.0f,
+		p_range, -100.0f, 90.0f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_POLY_OVERLAP_X_EDIT, IDC_POLY_OVERLAP_X_SPIN, 1.0f,
+		p_end,
+	pb_poly_overlap_y, _T("polyOverlapY"), TYPE_FLOAT, 0, IDS_POLY_OVERLAP_Y,
+		p_default, 0.0f,
+		p_range, -100.0f, 90.0f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_POLY_OVERLAP_Y_EDIT, IDC_POLY_OVERLAP_Y_SPIN, 1.0f,
+		p_end,
+
+	// --- Edge rollout: automatic spacing ---
+	pb_edge_auto_spacing, _T("edgeAutoSpacing"), TYPE_BOOL, 0, IDS_EDGE_AUTO_SPACING,
+		p_default, FALSE,
+		p_ui, map_edge, TYPE_CHECKBUTTON, IDC_EDGE_AUTO_SPACING,
+		p_end,
+	pb_edge_overlap, _T("edgeOverlap"), TYPE_FLOAT, 0, IDS_EDGE_OVERLAP,
+		p_default, 0.0f,
+		p_range, -100.0f, 90.0f,
+		p_ui, map_edge, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_EDGE_OVERLAP_EDIT, IDC_EDGE_OVERLAP_SPIN, 1.0f,
+		p_end,
+
 	p_end
 );
 
@@ -843,6 +877,16 @@ namespace
 		m.CollapseDeadStructs();
 	}
 
+	// Bounding box of a mesh after a transform
+	Box3 TransformedBox(const MNMesh& m, const Matrix3& tm)
+	{
+		Box3 box;
+		for (int i = 0; i < m.numv; ++i)
+			if (!m.v[i].GetFlag(MN_DEAD))
+				box += m.v[i].p * tm;
+		return box;
+	}
+
 	// Lowest and highest value of dot(n, p) over the mesh's vertices
 	void PlaneRange(const MNMesh& m, const Point3& n, float& lo, float& hi)
 	{
@@ -874,6 +918,8 @@ EdgeProps RoofDesigner::PanelProps(TimeValue t)
 	p.offset[0] = pblock->GetFloat(pb_edge_offset_x, t);
 	p.offset[1] = pblock->GetFloat(pb_edge_offset_y, t);
 	p.offset[2] = pblock->GetFloat(pb_edge_offset_z, t);
+	p.autoSpacing = pblock->GetInt(pb_edge_auto_spacing, t);
+	p.overlap   = pblock->GetFloat(pb_edge_overlap, t);
 	return p;
 }
 
@@ -1015,7 +1061,17 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 			continue;
 
 		const Matrix3 local = CopyLocalTM(props->rot, props->offset);
-		for (float pos : CopyPositions(length, props->spacing, props->count))
+		float spacing = props->spacing;
+		if (props->autoSpacing)
+		{
+			// The copy's length along the edge as placed (its rotation applied),
+			// less the overlap, so copies sit end to end or overlap
+			const Box3 copyBox = TransformedBox(*src, local);
+			const float size = copyBox.IsEmpty() ? 0.0f : copyBox.pmax.x - copyBox.pmin.x;
+			if (size > 1e-3f) // no length along the edge: keep the spinner value
+				spacing = std::max(0.01f, size * (1.0f - props->overlap * 0.01f));
+		}
+		for (float pos : CopyPositions(length, spacing, props->count))
 		{
 			Matrix3 place = local;
 			place.Translate(Point3(pos, 0.0f, 0.0f));
@@ -1046,6 +1102,9 @@ PolyProps RoofDesigner::PolyPanelProps(TimeValue t)
 	p.offset[0]  = pblock->GetFloat(pb_poly_offset_x, t);
 	p.offset[1]  = pblock->GetFloat(pb_poly_offset_y, t);
 	p.offset[2]  = pblock->GetFloat(pb_poly_offset_z, t);
+	p.autoSpacing = pblock->GetInt(pb_poly_auto_spacing, t);
+	p.overlap[0] = pblock->GetFloat(pb_poly_overlap_x, t);
+	p.overlap[1] = pblock->GetFloat(pb_poly_overlap_y, t);
 	return p;
 }
 
@@ -1335,14 +1394,23 @@ namespace
 		return m.numf > 0;
 	}
 
-	// Bounding box of a mesh after a transform
-	Box3 TransformedBox(const MNMesh& m, const Matrix3& tm)
+	// The settings with the spacing to use: with auto spacing, the copy's
+	// width (X) and length (Y) as placed on the polygon (its rotation
+	// applied), less the overlap, so copies sit edge to edge or overlap.
+	// copyBox: the copy's bounding box in polygon space.
+	PolyProps EffectiveSpacing(const PolyProps& p, const Box3& copyBox)
 	{
-		Box3 box;
-		for (int i = 0; i < m.numv; ++i)
-			if (!m.v[i].GetFlag(MN_DEAD))
-				box += m.v[i].p * tm;
-		return box;
+		PolyProps e = p;
+		if (!p.autoSpacing || copyBox.IsEmpty())
+			return e;
+		const float size[2] = { copyBox.pmax.x - copyBox.pmin.x, copyBox.pmax.y - copyBox.pmin.y };
+		for (int k = 0; k < 2; ++k)
+		{
+			// A flat side (e.g. a plane seen edge-on) has no size: keep the spinner value
+			if (size[k] > 1e-3f)
+				e.spacing[k] = std::max(0.01f, size[k] * (1.0f - p.overlap[k] * 0.01f));
+		}
+		return e;
 	}
 }
 
@@ -1391,7 +1459,8 @@ void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesigne
 			continue;
 
 		const Matrix3 local = CopyLocalTM(props->rot, props->offset);
-		for (const Point2& g : GridPositions(pf, *props, TransformedBox(*src, local)))
+		const Box3 copyBox = TransformedBox(*src, local);
+		for (const Point2& g : GridPositions(pf, EffectiveSpacing(*props, copyBox), copyBox))
 		{
 			Matrix3 place = local;
 			place.Translate(Point3(g.x, g.y, 0.0f));
@@ -1602,6 +1671,28 @@ void RoofDesigner::UpdateLevelRollout()
 	levelMapLevel = selLevel;
 
 	UpdateLevelStatus();
+	UpdateLevelControls();
+}
+
+void RoofDesigner::UpdateLevelControls()
+{
+	if (!pblock || editMod != this || !levelMap)
+		return;
+	const TimeValue t = ip ? ip->GetTime() : 0;
+	if (levelMapLevel == SEL_EDGE)
+	{
+		const BOOL autoSpacing = pblock->GetInt(pb_edge_auto_spacing, t);
+		levelMap->Enable(pb_edge_spacing, !autoSpacing);
+		levelMap->Enable(pb_edge_overlap, autoSpacing);
+	}
+	else if (levelMapLevel == SEL_POLY)
+	{
+		const BOOL autoSpacing = pblock->GetInt(pb_poly_auto_spacing, t);
+		levelMap->Enable(pb_poly_spacing_x, !autoSpacing);
+		levelMap->Enable(pb_poly_spacing_y, !autoSpacing);
+		levelMap->Enable(pb_poly_overlap_x, autoSpacing);
+		levelMap->Enable(pb_poly_overlap_y, autoSpacing);
+	}
 }
 
 //--- Edge rollout: Shared Properties ----------------------------------------
@@ -1707,6 +1798,8 @@ void RoofDesigner::LoadSelectedEdgeSettings()
 	pblock->SetValue(pb_edge_offset_x, t, found->offset[0]);
 	pblock->SetValue(pb_edge_offset_y, t, found->offset[1]);
 	pblock->SetValue(pb_edge_offset_z, t, found->offset[2]);
+	pblock->SetValue(pb_edge_auto_spacing, t, found->autoSpacing);
+	pblock->SetValue(pb_edge_overlap, t, found->overlap);
 	theHold.Resume();
 }
 
@@ -1814,6 +1907,9 @@ void RoofDesigner::LoadSelectedPolySettings()
 	pblock->SetValue(pb_poly_offset_x, t, found->offset[0]);
 	pblock->SetValue(pb_poly_offset_y, t, found->offset[1]);
 	pblock->SetValue(pb_poly_offset_z, t, found->offset[2]);
+	pblock->SetValue(pb_poly_auto_spacing, t, found->autoSpacing);
+	pblock->SetValue(pb_poly_overlap_x, t, found->overlap[0]);
+	pblock->SetValue(pb_poly_overlap_y, t, found->overlap[1]);
 	theHold.Resume();
 }
 
@@ -2170,6 +2266,8 @@ RefResult RoofDesigner::NotifyRefChanged(const Interval& /*changeInt*/, RefTarge
 {
 	if (message == REFMSG_TARGET_DELETED && hTarget == pblock)
 		pblock = nullptr;
+	else if (message == REFMSG_CHANGE && hTarget == pblock)
+		UpdateLevelControls(); // e.g. Auto Spacing switched
 
 	return REF_SUCCEED;
 }
@@ -2221,12 +2319,12 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 	d->faceSel.Save(isave);
 	isave->EndChunk();
 
-	// Per-edge settings (v3): number of records, then for each:
-	// edge, node, spacing, count, trim, rot[3], offset[3]
+	// Per-edge settings (v4): number of records, then for each:
+	// edge, node, spacing, count, trim, rot[3], offset[3], autoSpacing, overlap
 	if (!d->edgeProps.empty())
 	{
 		ULONG nb;
-		isave->BeginChunk(EDGEPROPS_V3_CHUNK);
+		isave->BeginChunk(EDGEPROPS_V4_CHUNK);
 		int records = static_cast<int>(d->edgeProps.size());
 		isave->Write(&records, sizeof(records), &nb);
 		for (const auto& kv : d->edgeProps)
@@ -2240,16 +2338,18 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 			isave->Write(&p.trim, sizeof(p.trim), &nb);
 			isave->Write(p.rot, sizeof(p.rot), &nb);
 			isave->Write(p.offset, sizeof(p.offset), &nb);
+			isave->Write(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
+			isave->Write(&p.overlap, sizeof(p.overlap), &nb);
 		}
 		isave->EndChunk();
 	}
 
-	// Per-polygon settings: number of records, then for each:
-	// face, node, spacing[2], stagger, trim, rot[3], offset[3]
+	// Per-polygon settings (v2): number of records, then for each:
+	// face, node, spacing[2], stagger, trim, rot[3], offset[3], autoSpacing, overlap[2]
 	if (!d->polyProps.empty())
 	{
 		ULONG nb;
-		isave->BeginChunk(POLYPROPS_CHUNK);
+		isave->BeginChunk(POLYPROPS_V2_CHUNK);
 		int records = static_cast<int>(d->polyProps.size());
 		isave->Write(&records, sizeof(records), &nb);
 		for (const auto& kv : d->polyProps)
@@ -2263,6 +2363,8 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 			isave->Write(&p.trim, sizeof(p.trim), &nb);
 			isave->Write(p.rot, sizeof(p.rot), &nb);
 			isave->Write(p.offset, sizeof(p.offset), &nb);
+			isave->Write(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
+			isave->Write(p.overlap, sizeof(p.overlap), &nb);
 		}
 		isave->EndChunk();
 	}
@@ -2270,8 +2372,11 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 	return IO_OK;
 }
 
-static IOResult LoadPolyProps(ILoad* iload, PolyPropsMap& props)
+// version: 1 = no auto spacing, 2 = adds auto spacing and overlap.
+// Fields an older version lacks keep their defaults (auto spacing off).
+static IOResult LoadPolyProps(ILoad* iload, PolyPropsMap& props, int version)
 {
+	const bool hasAuto = version >= 2;
 	ULONG nb;
 	int records = 0;
 	IOResult res = iload->Read(&records, sizeof(records), &nb);
@@ -2286,17 +2391,20 @@ static IOResult LoadPolyProps(ILoad* iload, PolyPropsMap& props)
 		if (res == IO_OK) res = iload->Read(&p.trim, sizeof(p.trim), &nb);
 		if (res == IO_OK) res = iload->Read(p.rot, sizeof(p.rot), &nb);
 		if (res == IO_OK) res = iload->Read(p.offset, sizeof(p.offset), &nb);
+		if (res == IO_OK && hasAuto) res = iload->Read(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
+		if (res == IO_OK && hasAuto) res = iload->Read(p.overlap, sizeof(p.overlap), &nb);
 		if (res == IO_OK) props[face] = p;
 	}
 	return res;
 }
 
-// version: 1 = no count/trim, 2 = adds count, 3 = adds trim.
-// Fields an older version lacks keep their defaults (count 0 = fit, trim off).
+// version: 1 = no count/trim, 2 = adds count, 3 = adds trim, 4 = adds auto spacing.
+// Fields an older version lacks keep their defaults (count 0 = fit, trim off, auto off).
 static IOResult LoadEdgeProps(ILoad* iload, EdgePropsMap& props, int version)
 {
 	const bool hasCount = version >= 2;
 	const bool hasTrim = version >= 3;
+	const bool hasAuto = version >= 4;
 	ULONG nb;
 	int records = 0;
 	IOResult res = iload->Read(&records, sizeof(records), &nb);
@@ -2311,6 +2419,8 @@ static IOResult LoadEdgeProps(ILoad* iload, EdgePropsMap& props, int version)
 		if (res == IO_OK && hasTrim) res = iload->Read(&p.trim, sizeof(p.trim), &nb);
 		if (res == IO_OK) res = iload->Read(p.rot, sizeof(p.rot), &nb);
 		if (res == IO_OK) res = iload->Read(p.offset, sizeof(p.offset), &nb);
+		if (res == IO_OK && hasAuto) res = iload->Read(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
+		if (res == IO_OK && hasAuto) res = iload->Read(&p.overlap, sizeof(p.overlap), &nb);
 		if (res == IO_OK) props[edge] = p;
 	}
 	return res;
@@ -2331,7 +2441,9 @@ IOResult RoofDesigner::LoadLocalData(ILoad* iload, LocalModData** pld)
 		case EDGEPROPS_CHUNK:    res = LoadEdgeProps(iload, d->edgeProps, 1); break;
 		case EDGEPROPS_V2_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 2); break;
 		case EDGEPROPS_V3_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 3); break;
-		case POLYPROPS_CHUNK:    res = LoadPolyProps(iload, d->polyProps); break;
+		case EDGEPROPS_V4_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 4); break;
+		case POLYPROPS_CHUNK:    res = LoadPolyProps(iload, d->polyProps, 1); break;
+		case POLYPROPS_V2_CHUNK: res = LoadPolyProps(iload, d->polyProps, 2); break;
 		}
 		iload->CloseChunk();
 		if (res != IO_OK)
