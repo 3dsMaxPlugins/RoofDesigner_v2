@@ -57,4 +57,9 @@ enum
 	pb_poly_offset_z,   // offset up from the roof surface
 	pb_poly_trim,       // cut copies at the polygon border and cap the holes
 	pb_poly_nodes,      // every object saved onto a polygon (polygons store an index into this)
+
+	// Display: show copies as boxes the size of the object in the viewport
+	// (faster); renders always get the real objects
+	pb_edge_proxy,      // for every edge copy
+	pb_poly_proxy,      // for every polygon copy
 };

@@ -181,6 +181,10 @@ public:
 	Interval LocalValidity(TimeValue t) override;
 	BOOL DependOnTopology(ModContext& /*mc*/) override { return TRUE; }
 
+	// Dummy boxes are for the viewport only: renders get the real objects
+	int RenderBegin(TimeValue t, ULONG flags) override;
+	int RenderEnd(TimeValue t) override;
+
 	// From BaseObject
 	BOOL ChangeTopology() override { return TRUE; } // adds distributed copies
 	CreateMouseCallBack* GetCreateMouseCallBack() override { return nullptr; }
@@ -262,7 +266,13 @@ private:
 
 	Interval NodesValidity(TimeValue t);
 
+	// True if dummies are on for edge or polygon copies
+	bool AnyDummies();
+	// Re-evaluate the copies (after switching between viewport and render)
+	void NotifyCopiesChanged();
+
 	IParamBlock2* pblock = nullptr; // Ref 0
+	bool rendering = false;         // between RenderBegin and RenderEnd
 
 	// Valid only while the modifier is open in the Modify panel
 	static IObjParam* ip;
@@ -545,6 +555,16 @@ static ParamBlockDesc2 roofdesigner_param_blk(
 	pb_poly_nodes, _T("polyObjects"), TYPE_INODE_TAB, 0, 0, IDS_POLY_NODES,
 		p_end,
 
+	// --- Display: copies as boxes the size of the object ---
+	pb_edge_proxy, _T("edgeShowDummies"), TYPE_BOOL, 0, IDS_EDGE_PROXY,
+		p_default, FALSE,
+		p_ui, map_edge, TYPE_CHECKBUTTON, IDC_EDGE_PROXY,
+		p_end,
+	pb_poly_proxy, _T("polyShowDummies"), TYPE_BOOL, 0, IDS_POLY_PROXY,
+		p_default, FALSE,
+		p_ui, map_poly, TYPE_CHECKBUTTON, IDC_POLY_PROXY,
+		p_end,
+
 	p_end
 );
 
@@ -624,7 +644,7 @@ int RoofDesigner::SavedNodeIndex(ParamID tab, INode* node)
 namespace
 {
 	// The picked object's mesh in its pivot space, ready to be copied
-	bool GetSourceMesh(INode* node, TimeValue t, const MNMesh& roof, MNMesh& out)
+	bool GetSourceMesh(INode* node, TimeValue t, MNMesh& out)
 	{
 		ObjectState os = node->EvalWorldState(t);
 		if (!os.obj || os.obj->SuperClassID() != GEOMOBJECT_CLASS_ID || !os.obj->CanConvertToType(polyObjectClassID))
@@ -648,9 +668,13 @@ namespace
 		out.ClearVFlags(MN_SEL);
 		out.ClearEFlags(MN_SEL);
 		out.ClearFFlags(MN_SEL);
+		return out.numv > 0;
+	}
 
-		// Appending a mesh without a map channel the roof has would drop that
-		// channel from the roof, so give the copy every channel the roof uses.
+	// Appending a mesh without a map channel the roof has would drop that
+	// channel from the roof, so give the copy every channel the roof uses.
+	void MatchMapChannels(MNMesh& out, const MNMesh& roof)
+	{
 		if (out.MNum() < roof.MNum())
 			out.SetMapNum(roof.MNum());
 		for (int mp = -NUM_HIDDENMAPS; mp < roof.MNum(); ++mp)
@@ -660,25 +684,53 @@ namespace
 			if (rm && !rm->GetFlag(MN_DEAD) && (!om || om->GetFlag(MN_DEAD)))
 				out.InitMap(mp);
 		}
-		return out.numv > 0;
 	}
 
-	// Converts each picked object to a mesh once per evaluation
+	// A closed box filling 'b': the dummy that stands in for an object
+	void BuildDummyBox(const Box3& b, MNMesh& out)
+	{
+		out.Clear();
+		out.setNumVerts(8);
+		for (int i = 0; i < 8; ++i)
+			out.v[i].p = Point3((i & 1) ? b.pmax.x : b.pmin.x,
+			                    (i & 2) ? b.pmax.y : b.pmin.y,
+			                    (i & 4) ? b.pmax.z : b.pmin.z);
+		// Counter-clockwise seen from outside
+		out.NewQuad(0, 2, 3, 1); // bottom
+		out.NewQuad(4, 5, 7, 6); // top
+		out.NewQuad(0, 1, 5, 4); // front (-Y)
+		out.NewQuad(2, 6, 7, 3); // back (+Y)
+		out.NewQuad(0, 4, 6, 2); // left (-X)
+		out.NewQuad(1, 3, 7, 5); // right (+X)
+		out.FillInMesh();
+	}
+
+	// Converts each picked object to a mesh (or its dummy box) once per evaluation
 	class SourceMeshCache
 	{
 	public:
 		SourceMeshCache(TimeValue t, const MNMesh& roof) : t(t), roof(roof) {}
 
+		// The object's mesh, or with 'dummy' a box the size of it.
 		// nullptr if the object can't be used (not geometry, empty, ...)
-		const MNMesh* Get(INode* node)
+		const MNMesh* Get(INode* node, bool dummy)
 		{
-			auto it = meshes.find(node);
+			const auto key = std::make_pair(node, dummy);
+			auto it = meshes.find(key);
 			if (it == meshes.end())
 			{
 				MNMesh m;
-				if (!GetSourceMesh(node, t, roof, m))
+				if (dummy)
+				{
+					// Size of the real object, in its pivot space
+					if (const MNMesh* real = Get(node, false))
+						BuildDummyBox(const_cast<MNMesh*>(real)->getBoundingBox(), m);
+				}
+				else if (!GetSourceMesh(node, t, m))
 					m.Clear();
-				it = meshes.emplace(node, std::move(m)).first;
+				if (m.numv > 0)
+					MatchMapChannels(m, roof);
+				it = meshes.emplace(key, std::move(m)).first;
 			}
 			return it->second.numv > 0 ? &it->second : nullptr;
 		}
@@ -686,7 +738,7 @@ namespace
 	private:
 		TimeValue t;
 		const MNMesh& roof;
-		std::map<INode*, MNMesh> meshes;
+		std::map<std::pair<INode*, bool>, MNMesh> meshes;
 	};
 
 	// Collects the copies, then appends them to the roof in one go
@@ -944,6 +996,7 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 	const bool preview = ip && editMod == this && selLevel == SEL_EDGE;
 	const EdgeProps panel = PanelProps(t);
 	INode* panelNode = preview ? pblock->GetINode(pb_edge_object, t) : nullptr;
+	const bool dummies = !rendering && pblock->GetInt(pb_edge_proxy, t) != 0;
 
 	for (int ei = 0; ei < mesh.nume; ++ei)
 	{
@@ -955,7 +1008,7 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 		if (!PropsForEdge(ei, d, preview, panel, panelNode, props, node))
 			continue;
 
-		const MNMesh* src = sources.Get(node);
+		const MNMesh* src = sources.Get(node, dummies);
 		Matrix3 frame;
 		float length;
 		if (!src || !EdgeFrame(mesh, ei, frame, length))
@@ -1320,6 +1373,7 @@ void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesigne
 	const bool preview = ip && editMod == this && selLevel == SEL_POLY;
 	const PolyProps panel = PolyPanelProps(t);
 	INode* panelNode = preview ? pblock->GetINode(pb_poly_object, t) : nullptr;
+	const bool dummies = !rendering && pblock->GetInt(pb_poly_proxy, t) != 0;
 
 	for (int fi = 0; fi < mesh.numf; ++fi)
 	{
@@ -1331,7 +1385,7 @@ void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesigne
 		if (!PropsForPoly(fi, d, preview, panel, panelNode, props, node))
 			continue;
 
-		const MNMesh* src = sources.Get(node);
+		const MNMesh* src = sources.Get(node, dummies);
 		PolygonFrame pf;
 		if (!src || !MakePolygonFrame(mesh, fi, pf))
 			continue;
@@ -1350,6 +1404,38 @@ void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesigne
 			out.Add(copy);
 		}
 	}
+}
+
+//--- Viewport dummies vs. render ---------------------------------------------
+
+bool RoofDesigner::AnyDummies()
+{
+	return pblock && (pblock->GetInt(pb_edge_proxy, 0) || pblock->GetInt(pb_poly_proxy, 0));
+}
+
+void RoofDesigner::NotifyCopiesChanged()
+{
+	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
+}
+
+int RoofDesigner::RenderBegin(TimeValue /*t*/, ULONG flags)
+{
+	if (flags & RENDERBEGIN_IN_MEDIT)
+		return 0; // Material Editor sample slots don't use this modifier
+	rendering = true;
+	if (AnyDummies())
+		NotifyCopiesChanged(); // swap the dummies for the real objects
+	return 1;
+}
+
+int RoofDesigner::RenderEnd(TimeValue /*t*/)
+{
+	if (!rendering)
+		return 0;
+	rendering = false;
+	if (AnyDummies())
+		NotifyCopiesChanged(); // back to dummies in the viewport
+	return 1;
 }
 
 //--- Evaluation --------------------------------------------------------------

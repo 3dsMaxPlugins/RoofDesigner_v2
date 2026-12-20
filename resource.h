@@ -30,6 +30,8 @@
 #define IDS_UNDO_SAVE_POLYS             27
 #define IDS_UNDO_REMOVE_POLYS           28
 #define IDS_POLY_TRIM                   29
+#define IDS_EDGE_PROXY                  30
+#define IDS_POLY_PROXY                  31
 
 #define IDD_PANEL                       101
 #define IDD_EDGE_PANEL                  102
@@ -83,13 +85,17 @@
 #define IDC_POLY_STATUS                 1043
 #define IDC_POLY_TRIM                   1044
 
+// Display controls
+#define IDC_EDGE_PROXY                  1045
+#define IDC_POLY_PROXY                  1046
+
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1045
+#define _APS_NEXT_CONTROL_VALUE         1047
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

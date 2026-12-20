@@ -19,7 +19,7 @@ BEGIN
 END
 
 // Shown only at the Edge sub-object level
-IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 270
+IDD_EDGE_PANEL DIALOGEX 0, 0, 108, 300
 STYLE WS_CHILD | WS_VISIBLE
 FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
 BEGIN
@@ -60,10 +60,13 @@ BEGIN
     CONTROL         "Save to Selected Edges",IDC_EDGE_SAVE,"CustButton",WS_TABSTOP,10,216,88,14
     CONTROL         "Remove from Selected",IDC_EDGE_REMOVE,"CustButton",WS_TABSTOP,10,233,88,14
     LTEXT           "",IDC_EDGE_STATUS,10,251,88,10
+
+    GROUPBOX        "Display",IDC_STATIC,4,270,100,26
+    CONTROL         "Viewport Dummy Boxes",IDC_EDGE_PROXY,"CustButton",WS_TABSTOP,10,280,88,14
 END
 
 // Shown only at the Polygon sub-object level
-IDD_POLY_PANEL DIALOGEX 0, 0, 108, 283
+IDD_POLY_PANEL DIALOGEX 0, 0, 108, 313
 STYLE WS_CHILD | WS_VISIBLE
 FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
 BEGIN
@@ -107,6 +110,9 @@ BEGIN
     CONTROL         "Save to Selected Polygons",IDC_POLY_SAVE,"CustButton",WS_TABSTOP,10,229,88,14
     CONTROL         "Remove from Selected",IDC_POLY_REMOVE,"CustButton",WS_TABSTOP,10,246,88,14
     LTEXT           "",IDC_POLY_STATUS,10,264,88,10
+
+    GROUPBOX        "Display",IDC_STATIC,4,283,100,26
+    CONTROL         "Viewport Dummy Boxes",IDC_POLY_PROXY,"CustButton",WS_TABSTOP,10,293,88,14
 END
 
 #ifdef APSTUDIO_INVOKED
@@ -156,6 +162,8 @@ BEGIN
     IDS_UNDO_SAVE_POLYS     "Save Polygon Properties"
     IDS_UNDO_REMOVE_POLYS   "Remove Polygon Properties"
     IDS_POLY_TRIM           "Cut and Cap at Polygon Border"
+    IDS_EDGE_PROXY          "Edge Viewport Dummies"
+    IDS_POLY_PROXY          "Polygon Viewport Dummies"
 END
 
 #endif    // English (U.S.) resources
