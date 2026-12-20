@@ -5,9 +5,12 @@
 //              stack.
 //              Edge level: an object can be distributed along edges, with
 //              spacing, rotation and offset saved per edge.
+//              Polygon level: an object can be distributed over polygons in
+//              a staggered grid, with settings saved per polygon.
 //**************************************************************************/
 
 #include "RoofDesigner.h"
+#include <algorithm>
 #include <map>
 #include <vector>
 
@@ -35,6 +38,7 @@ static const int   kHitLevel[]      = { 0,             SUBHIT_MNEDGES,  SUBHIT_M
 #define EDGEPROPS_CHUNK    0x0300 // v1: no count (files saved before Count existed)
 #define EDGEPROPS_V2_CHUNK 0x0310 // v2: adds count
 #define EDGEPROPS_V3_CHUNK 0x0320 // v3: adds trim (cut and cap)
+#define POLYPROPS_CHUNK    0x0400
 
 // Modifier stack icons (same ones Editable Poly uses)
 static GenSubObjType SOT_Edge(_T("Edge"), _T("CommandPanel/Modify/ModifierStack/EdgeStack"), 0);
@@ -59,6 +63,22 @@ struct EdgeProps
 using EdgePropsMap = std::map<int, EdgeProps>; // edge index -> settings
 
 //=============================================================================
+// Settings saved on one polygon
+//=============================================================================
+
+struct PolyProps
+{
+	int   node = -1;                   // index into pb_poly_nodes, -1 = no object
+	float spacing[2] = { 30.0f, 30.0f }; // X: in a row, Y: between rows
+	float stagger = 0.0f;              // shift of every other row, % of spacing X
+	int   trim = 0;                    // 1 = cut copies at the polygon border and cap the holes
+	float rot[3] = { 0, 0, 0 };        // radians
+	float offset[3] = { 0, 0, 0 };     // polygon space: row, slope, up
+};
+
+using PolyPropsMap = std::map<int, PolyProps>; // face index -> settings
+
+//=============================================================================
 // Per-object data: the selection and per-edge settings for one object the
 // modifier is applied to
 //=============================================================================
@@ -69,6 +89,7 @@ public:
 	BitArray edgeSel;
 	BitArray faceSel;
 	EdgePropsMap edgeProps;
+	PolyPropsMap polyProps;
 	BOOL held = FALSE;
 
 	RoofDesignerData() = default;
@@ -85,6 +106,7 @@ public:
 		d->edgeSel = edgeSel;
 		d->faceSel = faceSel;
 		d->edgeProps = edgeProps;
+		d->polyProps = polyProps;
 		return d;
 	}
 
@@ -115,6 +137,12 @@ public:
 private:
 	MNMesh* mesh = nullptr;
 };
+
+namespace
+{
+	class SourceMeshCache; // picked objects as meshes, converted once per evaluation
+	class CopyCollector;   // the copies added in one evaluation
+}
 
 //=============================================================================
 // Modifier
@@ -191,7 +219,13 @@ public:
 	// Edge rollout actions
 	void SaveToSelectedEdges();
 	void RemoveFromSelectedEdges();
-	void UpdateEdgeStatus();
+
+	// Polygon rollout actions
+	void SaveToSelectedPolys();
+	void RemoveFromSelectedPolys();
+
+	// "N selected (M saved), K saved" line of the current level's rollout
+	void UpdateLevelStatus();
 
 	int selLevel = SEL_OBJECT;
 
@@ -207,14 +241,25 @@ private:
 	void UpdateLevelRollout();
 	void DestroyLevelRollout();
 
+	// Objects saved onto edges / polygons are kept in a node table
+	// (pb_edge_nodes / pb_poly_nodes); edges and polygons store an index.
+	INode* SavedNode(ParamID tab, int index);
+	int SavedNodeIndex(ParamID tab, INode* node); // adds the node if needed
+
 	// Edge distribution helpers
 	EdgeProps PanelProps(TimeValue t);
-	INode* EdgeNode(int index);
-	int EdgeNodeIndex(INode* node);
 	void LoadSelectedEdgeSettings();
-	void DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d);
+	void DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out);
 	bool PropsForEdge(int ei, RoofDesignerData* d, bool preview, const EdgeProps& panel, INode* panelNode,
 		const EdgeProps*& props, INode*& node);
+
+	// Polygon distribution helpers
+	PolyProps PolyPanelProps(TimeValue t);
+	void LoadSelectedPolySettings();
+	void DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out);
+	bool PropsForPoly(int fi, RoofDesignerData* d, bool preview, const PolyProps& panel, INode* panelNode,
+		const PolyProps*& props, INode*& node);
+
 	Interval NodesValidity(TimeValue t);
 
 	IParamBlock2* pblock = nullptr; // Ref 0
@@ -269,38 +314,42 @@ private:
 	BitArray usel, rsel;
 };
 
-// Undo / redo of saving or removing per-edge settings
-class EdgePropsRestore : public RestoreObj
+// Undo / redo of saving or removing per-edge or per-polygon settings
+template <class MapT, MapT RoofDesignerData::*Member>
+class PropsRestore : public RestoreObj
 {
 public:
-	EdgePropsRestore(RoofDesigner* m, RoofDesignerData* data)
-		: mod(m), d(data), before(data->edgeProps) {}
+	PropsRestore(RoofDesigner* m, RoofDesignerData* data)
+		: mod(m), d(data), before(data->*Member) {}
 
 	void Restore(int isUndo) override
 	{
-		if (isUndo) after = d->edgeProps;
-		d->edgeProps = before;
+		if (isUndo) after = d->*Member;
+		d->*Member = before;
 		Changed();
 	}
 	void Redo() override
 	{
-		d->edgeProps = after;
+		d->*Member = after;
 		Changed();
 	}
 	int Size() override { return sizeof(*this); }
-	MSTR Description() override { return MSTR(_T("Roof Designer edge properties")); }
+	MSTR Description() override { return MSTR(_T("Roof Designer properties")); }
 
 private:
 	void Changed()
 	{
-		mod->NotifyDependents(FOREVER, PART_GEOM | PART_TOPO, REFMSG_CHANGE);
-		mod->UpdateEdgeStatus();
+		mod->NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
+		mod->UpdateLevelStatus();
 	}
 
 	RoofDesigner* mod;
 	RoofDesignerData* d;
-	EdgePropsMap before, after;
+	MapT before, after;
 };
+
+using EdgePropsRestore = PropsRestore<EdgePropsMap, &RoofDesignerData::edgeProps>;
+using PolyPropsRestore = PropsRestore<PolyPropsMap, &RoofDesignerData::polyProps>;
 
 //=============================================================================
 // Class descriptor
@@ -332,7 +381,7 @@ ClassDesc2* GetRoofDesignerDesc()
 
 // Rejects picking an object that depends on this modifier (e.g. the roof
 // itself), which would create a circular dependency.
-class EdgeObjectValidator : public PBValidator
+class ObjectPickValidator : public PBValidator
 {
 public:
 	BOOL Validate(PB2Value& /*v*/) override { return TRUE; }
@@ -345,10 +394,10 @@ public:
 		return pb && node->TestForLoop(FOREVER, pb) == REF_SUCCEED;
 	}
 };
-static EdgeObjectValidator edgeObjectValidator;
+static ObjectPickValidator objectPickValidator;
 
-// Handles the Edge rollout buttons
-class EdgeDlgProc : public ParamMap2UserDlgProc
+// Handles the Edge and Polygon rollout buttons
+class LevelDlgProc : public ParamMap2UserDlgProc
 {
 public:
 	RoofDesigner* mod = nullptr;
@@ -361,13 +410,15 @@ public:
 			{
 			case IDC_EDGE_SAVE:   mod->SaveToSelectedEdges();     return TRUE;
 			case IDC_EDGE_REMOVE: mod->RemoveFromSelectedEdges(); return TRUE;
+			case IDC_POLY_SAVE:   mod->SaveToSelectedPolys();     return TRUE;
+			case IDC_POLY_REMOVE: mod->RemoveFromSelectedPolys(); return TRUE;
 			}
 		}
 		return FALSE;
 	}
 	void DeleteThis() override {}
 };
-static EdgeDlgProc edgeDlgProc;
+static LevelDlgProc levelDlgProc;
 
 // One parameter block, split over several rollouts (maps).
 // Only map_main is created automatically; the Edge and Polygon rollouts are
@@ -384,7 +435,7 @@ static ParamBlockDesc2 roofdesigner_param_blk(
 		p_ui, map_edge, TYPE_PICKNODEBUTTON, IDC_EDGE_PICK,
 		p_sclassID, GEOMOBJECT_CLASS_ID,
 		p_prompt, IDS_EDGE_PICK_PROMPT,
-		p_validator, &edgeObjectValidator,
+		p_validator, &objectPickValidator,
 		p_end,
 	pb_edge_spacing, _T("edgeSpacing"), TYPE_WORLD, 0, IDS_EDGE_SPACING,
 		p_default, 30.0f,
@@ -432,6 +483,66 @@ static ParamBlockDesc2 roofdesigner_param_blk(
 	pb_edge_trim, _T("edgeCutAndCap"), TYPE_BOOL, 0, IDS_EDGE_TRIM,
 		p_default, FALSE,
 		p_ui, map_edge, TYPE_CHECKBUTTON, IDC_EDGE_TRIM,
+		p_end,
+
+	// --- Polygon rollout ---
+	pb_poly_object, _T("polyObject"), TYPE_INODE, 0, IDS_POLY_OBJECT,
+		p_ui, map_poly, TYPE_PICKNODEBUTTON, IDC_POLY_PICK,
+		p_sclassID, GEOMOBJECT_CLASS_ID,
+		p_prompt, IDS_POLY_PICK_PROMPT,
+		p_validator, &objectPickValidator,
+		p_end,
+	pb_poly_spacing_x, _T("polySpacingX"), TYPE_WORLD, 0, IDS_POLY_SPACING_X,
+		p_default, 30.0f,
+		p_range, 0.01f, 1.0e6f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_UNIVERSE, IDC_POLY_SPACING_X_EDIT, IDC_POLY_SPACING_X_SPIN, SPIN_AUTOSCALE,
+		p_end,
+	pb_poly_spacing_y, _T("polySpacingY"), TYPE_WORLD, 0, IDS_POLY_SPACING_Y,
+		p_default, 30.0f,
+		p_range, 0.01f, 1.0e6f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_UNIVERSE, IDC_POLY_SPACING_Y_EDIT, IDC_POLY_SPACING_Y_SPIN, SPIN_AUTOSCALE,
+		p_end,
+	pb_poly_stagger, _T("polyStagger"), TYPE_FLOAT, 0, IDS_POLY_STAGGER,
+		p_default, 0.0f,
+		p_range, 0.0f, 100.0f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_POLY_STAGGER_EDIT, IDC_POLY_STAGGER_SPIN, 1.0f,
+		p_end,
+	pb_poly_rot_x, _T("polyRotationX"), TYPE_ANGLE, 0, IDS_EDGE_ROT_X,
+		p_default, 0.0f,
+		p_range, -360.0f, 360.0f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_POLY_ROT_X_EDIT, IDC_POLY_ROT_X_SPIN, 1.0f,
+		p_end,
+	pb_poly_rot_y, _T("polyRotationY"), TYPE_ANGLE, 0, IDS_EDGE_ROT_Y,
+		p_default, 0.0f,
+		p_range, -360.0f, 360.0f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_POLY_ROT_Y_EDIT, IDC_POLY_ROT_Y_SPIN, 1.0f,
+		p_end,
+	pb_poly_rot_z, _T("polyRotationZ"), TYPE_ANGLE, 0, IDS_EDGE_ROT_Z,
+		p_default, 0.0f,
+		p_range, -360.0f, 360.0f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_POLY_ROT_Z_EDIT, IDC_POLY_ROT_Z_SPIN, 1.0f,
+		p_end,
+	pb_poly_offset_x, _T("polyOffsetX"), TYPE_WORLD, 0, IDS_EDGE_OFFSET_X,
+		p_default, 0.0f,
+		p_range, -1.0e6f, 1.0e6f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_UNIVERSE, IDC_POLY_OFFSET_X_EDIT, IDC_POLY_OFFSET_X_SPIN, SPIN_AUTOSCALE,
+		p_end,
+	pb_poly_offset_y, _T("polyOffsetY"), TYPE_WORLD, 0, IDS_EDGE_OFFSET_Y,
+		p_default, 0.0f,
+		p_range, -1.0e6f, 1.0e6f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_UNIVERSE, IDC_POLY_OFFSET_Y_EDIT, IDC_POLY_OFFSET_Y_SPIN, SPIN_AUTOSCALE,
+		p_end,
+	pb_poly_offset_z, _T("polyOffsetZ"), TYPE_WORLD, 0, IDS_EDGE_OFFSET_Z,
+		p_default, 0.0f,
+		p_range, -1.0e6f, 1.0e6f,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_UNIVERSE, IDC_POLY_OFFSET_Z_EDIT, IDC_POLY_OFFSET_Z_SPIN, SPIN_AUTOSCALE,
+		p_end,
+	pb_poly_trim, _T("polyCutAndCap"), TYPE_BOOL, 0, IDS_POLY_TRIM,
+		p_default, FALSE,
+		p_ui, map_poly, TYPE_CHECKBUTTON, IDC_POLY_TRIM,
+		p_end,
+	// Objects saved onto polygons; no UI
+	pb_poly_nodes, _T("polyObjects"), TYPE_INODE_TAB, 0, 0, IDS_POLY_NODES,
 		p_end,
 
 	p_end
@@ -483,97 +594,30 @@ Interval RoofDesigner::NodesValidity(TimeValue t)
 	addNode(pblock->GetINode(pb_edge_object, t));
 	for (int i = 0; i < pblock->Count(pb_edge_nodes); ++i)
 		addNode(pblock->GetINode(pb_edge_nodes, t, i));
+	addNode(pblock->GetINode(pb_poly_object, t));
+	for (int i = 0; i < pblock->Count(pb_poly_nodes); ++i)
+		addNode(pblock->GetINode(pb_poly_nodes, t, i));
 	return valid;
 }
 
-void RoofDesigner::ModifyObject(TimeValue t, ModContext& mc, ObjectState* os, INode* /*node*/)
+//--- Distribution: shared ----------------------------------------------------
+
+INode* RoofDesigner::SavedNode(ParamID tab, int index)
 {
-	if (!os->obj->IsSubClassOf(polyObjectClassID))
-		return;
-
-	PolyObject* pobj = static_cast<PolyObject*>(os->obj);
-	MNMesh& mesh = pobj->GetMesh();
-	if (!mesh.GetFlag(MN_MESH_FILLED_IN))
-		mesh.FillInMesh();
-
-	RoofDesignerData* d = static_cast<RoofDesignerData*>(mc.localData);
-	if (!d)
-		mc.localData = d = new RoofDesignerData(mesh);
-
-	// Cache the input mesh for hit testing and display
-	d->SetCache(mesh);
-
-	// Pass our selection up the stack
-	BitArray edgeSel = d->edgeSel;
-	BitArray faceSel = d->faceSel;
-	edgeSel.SetSize(mesh.ENum(), TRUE);
-	faceSel.SetSize(mesh.FNum(), TRUE);
-	mesh.EdgeSelect(edgeSel);
-	mesh.FaceSelect(faceSel);
-	mesh.selLevel = kMeshSelLevel[selLevel];
-
-	// Keep each face's edge-selection flags in sync with the edge selection,
-	// because FillInMesh rebuilds edge selection from them.
-	for (int fi = 0; fi < mesh.numf; ++fi)
-	{
-		MNFace& f = mesh.f[fi];
-		if (f.GetFlag(MN_DEAD))
-			continue;
-		for (int c = 0; c < f.deg; ++c)
-			f.edgsel.Set(c, mesh.e[f.edg[c]].GetFlag(MN_SEL));
-	}
-
-	// Show the selection in the viewport
-	mesh.dispFlags &= ~(MNDISP_VERTTICKS | MNDISP_SELVERTS | MNDISP_SELEDGES | MNDISP_SELFACES);
-	mesh.SetDispFlag(kLevelDispFlag[selLevel]);
-
-	// Add copies of the edge objects. Appended after the roof, so roof edge and
-	// face indices (and the selection above) stay valid.
-	DistributeAlongEdges(t, mesh, d);
-
-	pobj->SetChannelValidity(SELECT_CHAN_NUM, pobj->ChannelValidity(t, SELECT_CHAN_NUM));
-	const Interval nodesValid = NodesValidity(t);
-	pobj->UpdateValidity(GEOM_CHAN_NUM, nodesValid);
-	pobj->UpdateValidity(TOPO_CHAN_NUM, nodesValid);
-	pobj->UpdateValidity(TEXMAP_CHAN_NUM, nodesValid);
-	pobj->UpdateValidity(VERT_COLOR_CHAN_NUM, nodesValid);
-}
-
-//--- Edge distribution -------------------------------------------------------
-
-EdgeProps RoofDesigner::PanelProps(TimeValue t)
-{
-	EdgeProps p;
-	p.node      = -1; // filled in by the caller when saving
-	p.spacing   = pblock->GetFloat(pb_edge_spacing, t);
-	p.count     = pblock->GetInt(pb_edge_count, t);
-	p.trim      = pblock->GetInt(pb_edge_trim, t);
-	p.rot[0]    = pblock->GetFloat(pb_edge_rot_x, t);
-	p.rot[1]    = pblock->GetFloat(pb_edge_rot_y, t);
-	p.rot[2]    = pblock->GetFloat(pb_edge_rot_z, t);
-	p.offset[0] = pblock->GetFloat(pb_edge_offset_x, t);
-	p.offset[1] = pblock->GetFloat(pb_edge_offset_y, t);
-	p.offset[2] = pblock->GetFloat(pb_edge_offset_z, t);
-	return p;
-}
-
-INode* RoofDesigner::EdgeNode(int index)
-{
-	if (!pblock || index < 0 || index >= pblock->Count(pb_edge_nodes))
+	if (!pblock || index < 0 || index >= pblock->Count(tab))
 		return nullptr;
-	return pblock->GetINode(pb_edge_nodes, 0, index);
+	return pblock->GetINode(tab, 0, index);
 }
 
-// Index of node in pb_edge_nodes, adding it if needed
-int RoofDesigner::EdgeNodeIndex(INode* node)
+int RoofDesigner::SavedNodeIndex(ParamID tab, INode* node)
 {
 	if (!node)
 		return -1;
-	const int count = pblock->Count(pb_edge_nodes);
+	const int count = pblock->Count(tab);
 	for (int i = 0; i < count; ++i)
-		if (pblock->GetINode(pb_edge_nodes, 0, i) == node)
+		if (pblock->GetINode(tab, 0, i) == node)
 			return i;
-	pblock->Append(pb_edge_nodes, 1, &node);
+	pblock->Append(tab, 1, &node);
 	return count;
 }
 
@@ -596,7 +640,7 @@ namespace
 		if (!out.GetFlag(MN_MESH_FILLED_IN))
 			out.FillInMesh();
 
-		// Object offset (pivot -> geometry), so copies sit on the edge by their pivot
+		// Object offset (pivot -> geometry), so copies sit on the roof by their pivot
 		Matrix3 objOffset = node->GetObjectTM(t) * Inverse(node->GetNodeTM(t));
 		out.Transform(objOffset);
 
@@ -645,36 +689,37 @@ namespace
 		std::map<INode*, MNMesh> meshes;
 	};
 
-	// Positions of the copies along an edge, measured from its start.
-	//   count == 0: as many as fit at 'spacing' (at least one), centred
-	//   count  > 0: exactly 'count' copies 'spacing' apart, centred; they can
-	//               run past the edge ends if count * spacing is longer
-	std::vector<float> CopyPositions(float length, float spacing, int count)
+	// Collects the copies, then appends them to the roof in one go
+	class CopyCollector
 	{
-		if (spacing < 0.01f)
-			spacing = 0.01f;
-		if (count <= 0)
+	public:
+		void Add(const MNMesh& copy)
 		{
-			count = static_cast<int>(length / spacing);
-			if (count < 1)
-				count = 1;
+			if (any) added += copy;
+			else { added = copy; any = true; }
+		}
+		void AppendTo(MNMesh& mesh)
+		{
+			if (!any)
+				return;
+			mesh += added;
+			if (!mesh.GetFlag(MN_MESH_FILLED_IN))
+				mesh.FillInMesh();
 		}
 
-		const float start = (length - (count - 1) * spacing) * 0.5f;
-		std::vector<float> positions(count);
-		for (int k = 0; k < count; ++k)
-			positions[k] = start + k * spacing;
-		return positions;
-	}
+	private:
+		MNMesh added;
+		bool any = false;
+	};
 
-	// Rotation around the copy's pivot, then offset; both in edge space
-	Matrix3 CopyLocalTM(const EdgeProps& p)
+	// Rotation around the copy's pivot, then offset; both in edge / polygon space
+	Matrix3 CopyLocalTM(const float rot[3], const float offset[3])
 	{
 		Matrix3 tm; // identity
-		tm.RotateX(p.rot[0]);
-		tm.RotateY(p.rot[1]);
-		tm.RotateZ(p.rot[2]);
-		tm.Translate(Point3(p.offset[0], p.offset[1], p.offset[2]));
+		tm.RotateX(rot[0]);
+		tm.RotateY(rot[1]);
+		tm.RotateZ(rot[2]);
+		tm.Translate(Point3(offset[0], offset[1], offset[2]));
 		return tm;
 	}
 
@@ -702,9 +747,110 @@ namespace
 			m.CollapseDeadStructs();
 	}
 
+	// Delete the faces whose centre satisfies 'outside', with their unused
+	// edges and vertices. After slicing, a face lies wholly on one side of each
+	// cut plane, so its centre tells which side.
+	template <class Pred>
+	void DeleteFacesWhere(MNMesh& m, Pred outside)
+	{
+		// Face selection is free: it was cleared in GetSourceMesh
+		m.ClearFFlags(MN_SEL);
+		for (int fi = 0; fi < m.numf; ++fi)
+		{
+			MNFace& f = m.f[fi];
+			if (f.GetFlag(MN_DEAD) || f.deg == 0)
+				continue;
+			Point3 c(0, 0, 0);
+			for (int k = 0; k < f.deg; ++k)
+				c += m.v[f.vtx[k]].p;
+			c /= static_cast<float>(f.deg);
+			if (outside(c))
+				f.SetFlag(MN_SEL);
+		}
+		m.DeleteFlaggedFaces(MN_SEL);
+		m.CollapseDeadStructs();
+		RemoveUnusedVerts(m);
+	}
+
+	// Cap the holes whose border vertices all satisfy 'onCut'. Borders the
+	// object already had stay open.
+	template <class Pred>
+	void CapHolesWhere(MNMesh& m, Pred onCut)
+	{
+		m.ClearVFlags(MN_SEL);
+		for (int i = 0; i < m.numv; ++i)
+			if (!m.v[i].GetFlag(MN_DEAD) && onCut(m.v[i].p))
+				m.v[i].SetFlag(MN_SEL);
+		MNMeshBorder border;
+		m.GetBorderFromSelectedVerts(border);
+		m.FillInBorders(&border);
+
+		m.ClearVFlags(MN_SEL);
+		m.ClearEFlags(MN_SEL);
+		m.ClearFFlags(MN_SEL);
+		m.CollapseDeadStructs();
+	}
+
+	// Lowest and highest value of dot(n, p) over the mesh's vertices
+	void PlaneRange(const MNMesh& m, const Point3& n, float& lo, float& hi)
+	{
+		lo = 1.0e30f;
+		hi = -1.0e30f;
+		for (int i = 0; i < m.numv; ++i)
+		{
+			if (m.v[i].GetFlag(MN_DEAD))
+				continue;
+			const float d = DotProd(n, m.v[i].p);
+			lo = std::min(lo, d);
+			hi = std::max(hi, d);
+		}
+	}
+}
+
+//--- Edge distribution -------------------------------------------------------
+
+EdgeProps RoofDesigner::PanelProps(TimeValue t)
+{
+	EdgeProps p;
+	p.node      = -1; // filled in by the caller when saving
+	p.spacing   = pblock->GetFloat(pb_edge_spacing, t);
+	p.count     = pblock->GetInt(pb_edge_count, t);
+	p.trim      = pblock->GetInt(pb_edge_trim, t);
+	p.rot[0]    = pblock->GetFloat(pb_edge_rot_x, t);
+	p.rot[1]    = pblock->GetFloat(pb_edge_rot_y, t);
+	p.rot[2]    = pblock->GetFloat(pb_edge_rot_z, t);
+	p.offset[0] = pblock->GetFloat(pb_edge_offset_x, t);
+	p.offset[1] = pblock->GetFloat(pb_edge_offset_y, t);
+	p.offset[2] = pblock->GetFloat(pb_edge_offset_z, t);
+	return p;
+}
+
+namespace
+{
+	// Positions of the copies along an edge, measured from its start.
+	//   count == 0: as many as fit at 'spacing' (at least one), centred
+	//   count  > 0: exactly 'count' copies 'spacing' apart, centred; they can
+	//               run past the edge ends if count * spacing is longer
+	std::vector<float> CopyPositions(float length, float spacing, int count)
+	{
+		if (spacing < 0.01f)
+			spacing = 0.01f;
+		if (count <= 0)
+		{
+			count = static_cast<int>(length / spacing);
+			if (count < 1)
+				count = 1;
+		}
+
+		const float start = (length - (count - 1) * spacing) * 0.5f;
+		std::vector<float> positions(count);
+		for (int k = 0; k < count; ++k)
+			positions[k] = start + k * spacing;
+		return positions;
+	}
+
 	// Cut a copy (given in edge space, edge from x = 0 to x = length) at the edge
-	// ends and cap the holes the cut leaves. Only the new holes are capped:
-	// borders the object already had stay open.
+	// ends and cap the holes the cut leaves.
 	// Returns false if nothing of the copy is left on the edge.
 	bool CutAndCapToEdge(MNMesh& m, float length)
 	{
@@ -730,44 +876,14 @@ namespace
 			Point3 n(-1.0f, 0.0f, 0.0f);
 			m.Slice(n, 0.0f, MNEPS, false, false);
 		}
-		// Mark the faces beyond the ends (face selection is free: it was cleared
-		// in GetSourceMesh) and delete them with their edges and vertices.
-		m.ClearFFlags(MN_SEL);
-		for (int fi = 0; fi < m.numf; ++fi)
-		{
-			MNFace& f = m.f[fi];
-			if (f.GetFlag(MN_DEAD) || f.deg == 0)
-				continue;
-			// After slicing, a face lies wholly on one side: its centre tells which
-			float cx = 0.0f;
-			for (int c = 0; c < f.deg; ++c)
-				cx += m.v[f.vtx[c]].p.x;
-			cx /= f.deg;
-			if ((cutStart && cx < 0.0f) || (cutEnd && cx > length))
-				f.SetFlag(MN_SEL);
-		}
-		m.DeleteFlaggedFaces(MN_SEL);
-		m.CollapseDeadStructs();
-		RemoveUnusedVerts(m);
+		DeleteFacesWhere(m, [&](const Point3& c) { return (cutStart && c.x < 0.0f) || (cutEnd && c.x > length); });
 		if (m.numf == 0)
 			return false;
 
-		// Cap only the borders lying on the cut planes
-		m.ClearVFlags(MN_SEL);
-		for (int i = 0; i < m.numv; ++i)
+		CapHolesWhere(m, [&](const Point3& p)
 		{
-			const float x = m.v[i].p.x;
-			if ((cutStart && fabsf(x) < tol) || (cutEnd && fabsf(x - length) < tol))
-				m.v[i].SetFlag(MN_SEL);
-		}
-		MNMeshBorder border;
-		m.GetBorderFromSelectedVerts(border);
-		m.FillInBorders(&border);
-
-		m.ClearVFlags(MN_SEL);
-		m.ClearEFlags(MN_SEL);
-		m.ClearFFlags(MN_SEL);
-		m.CollapseDeadStructs();
+			return (cutStart && fabsf(p.x) < tol) || (cutEnd && fabsf(p.x - length) < tol);
+		});
 		return m.numf > 0;
 	}
 
@@ -817,27 +933,19 @@ bool RoofDesigner::PropsForEdge(int ei, RoofDesignerData* d, bool preview, const
 		if (it == d->edgeProps.end())
 			return false;
 		props = &it->second;
-		node = EdgeNode(props->node);
+		node = SavedNode(pb_edge_nodes, props->node);
 	}
 	return node != nullptr;
 }
 
-void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d)
+void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out)
 {
-	if (!pblock)
-		return;
-
 	// While editing at the Edge level, selected edges preview the panel values
 	const bool preview = ip && editMod == this && selLevel == SEL_EDGE;
 	const EdgeProps panel = PanelProps(t);
 	INode* panelNode = preview ? pblock->GetINode(pb_edge_object, t) : nullptr;
 
-	SourceMeshCache sources(t, mesh);
-	MNMesh added;
-	bool any = false;
-
-	const int roofEdges = mesh.nume; // copies are appended later, so this stays the roof's count
-	for (int ei = 0; ei < roofEdges; ++ei)
+	for (int ei = 0; ei < mesh.nume; ++ei)
 	{
 		if (mesh.e[ei].GetFlag(MN_DEAD))
 			continue;
@@ -853,7 +961,7 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 		if (!src || !EdgeFrame(mesh, ei, frame, length))
 			continue;
 
-		const Matrix3 local = CopyLocalTM(*props);
+		const Matrix3 local = CopyLocalTM(props->rot, props->offset);
 		for (float pos : CopyPositions(length, props->spacing, props->count))
 		{
 			Matrix3 place = local;
@@ -864,17 +972,446 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 			if (props->trim && !CutAndCapToEdge(copy, length))
 				continue;
 			copy.Transform(frame); // onto the roof
-			if (any) added += copy;
-			else { added = copy; any = true; }
+			out.Add(copy);
 		}
 	}
+}
 
-	if (any)
+//--- Polygon distribution ----------------------------------------------------
+
+PolyProps RoofDesigner::PolyPanelProps(TimeValue t)
+{
+	PolyProps p;
+	p.node       = -1; // filled in by the caller when saving
+	p.spacing[0] = pblock->GetFloat(pb_poly_spacing_x, t);
+	p.spacing[1] = pblock->GetFloat(pb_poly_spacing_y, t);
+	p.stagger    = pblock->GetFloat(pb_poly_stagger, t);
+	p.trim       = pblock->GetInt(pb_poly_trim, t);
+	p.rot[0]     = pblock->GetFloat(pb_poly_rot_x, t);
+	p.rot[1]     = pblock->GetFloat(pb_poly_rot_y, t);
+	p.rot[2]     = pblock->GetFloat(pb_poly_rot_z, t);
+	p.offset[0]  = pblock->GetFloat(pb_poly_offset_x, t);
+	p.offset[1]  = pblock->GetFloat(pb_poly_offset_y, t);
+	p.offset[2]  = pblock->GetFloat(pb_poly_offset_z, t);
+	return p;
+}
+
+namespace
+{
+	// Safety limit, so a tiny spacing on a big polygon can't hang Max
+	const int kMaxCopiesPerPolygon = 20000;
+
+	// A polygon in its own space ("polygon space"):
+	//   X = horizontal, along the rows (parallel to the eave)
+	//   Y = up the slope
+	//   Z = the polygon normal
+	// A flat polygon has no slope: X then runs along its longest side.
+	struct PolygonFrame
 	{
-		mesh += added;
-		if (!mesh.GetFlag(MN_MESH_FILLED_IN))
-			mesh.FillInMesh();
+		Matrix3 frame;            // polygon space -> object space
+		std::vector<Point2> pts;  // corners in polygon space (x, y), counter-clockwise
+		float xmin = 0, xmax = 0, ymin = 0, ymax = 0;
+		float eaveX0 = 0, eaveX1 = 0; // x range of the lowest side (the eave)
+		bool convex = true;
+		float tol = 1e-3f;
+	};
+
+	float DistToSegment(const Point2& p, const Point2& a, const Point2& b)
+	{
+		const Point2 ab = b - a;
+		const float len2 = ab.x * ab.x + ab.y * ab.y;
+		float s = len2 > 0.0f ? ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2 : 0.0f;
+		s = std::max(0.0f, std::min(1.0f, s));
+		const float dx = a.x + ab.x * s - p.x;
+		const float dy = a.y + ab.y * s - p.y;
+		return sqrtf(dx * dx + dy * dy);
 	}
+
+	// Inside the polygon, or within 'tol' of its border
+	bool InsidePolygon(const std::vector<Point2>& poly, const Point2& p, float tol)
+	{
+		bool in = false;
+		const size_t n = poly.size();
+		for (size_t i = 0, j = n - 1; i < n; j = i++)
+		{
+			const Point2& a = poly[i];
+			const Point2& b = poly[j];
+			if (tol > 0.0f && DistToSegment(p, a, b) <= tol)
+				return true;
+			if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
+				in = !in;
+		}
+		return in;
+	}
+
+	bool MakePolygonFrame(MNMesh& mesh, int fi, PolygonFrame& pf)
+	{
+		const MNFace& f = mesh.f[fi];
+		if (f.deg < 3)
+			return false;
+		Point3 n = mesh.GetFaceNormal(fi, true);
+		if (Length(n) < 0.5f)
+			return false; // degenerate
+		n = Normalize(n);
+
+		Point3 x;
+		if (fabsf(n.z) < 0.999f)
+		{
+			// Sloped (or a wall): rows run horizontally
+			x = Normalize(CrossProd(Point3(0, 0, 1), n));
+		}
+		else
+		{
+			// Flat: rows run along the longest side
+			float best = 0.0f;
+			for (int c = 0; c < f.deg; ++c)
+			{
+				Point3 d = mesh.v[f.vtx[(c + 1) % f.deg]].p - mesh.v[f.vtx[c]].p;
+				d -= n * DotProd(d, n);
+				const float len = Length(d);
+				if (len > best) { best = len; x = d; }
+			}
+			if (best < 1e-5f)
+				return false;
+			x /= best;
+		}
+		// Up the slope. On a flat polygon this points into the polygon from
+		// its longest side, which therefore becomes the "lowest" side.
+		const Point3 y = CrossProd(n, x);
+
+		const Point3 origin = mesh.v[f.vtx[0]].p;
+		pf.frame.SetRow(0, x);
+		pf.frame.SetRow(1, y);
+		pf.frame.SetRow(2, n);
+		pf.frame.SetRow(3, origin);
+
+		pf.pts.resize(f.deg);
+		for (int c = 0; c < f.deg; ++c)
+		{
+			const Point3 d = mesh.v[f.vtx[c]].p - origin;
+			pf.pts[c] = Point2(DotProd(d, x), DotProd(d, y));
+		}
+
+		// The corners go counter-clockwise around the normal; make sure
+		float area2 = 0.0f;
+		for (int c = 0; c < f.deg; ++c)
+		{
+			const Point2& a = pf.pts[c];
+			const Point2& b = pf.pts[(c + 1) % f.deg];
+			area2 += a.x * b.y - b.x * a.y;
+		}
+		if (fabsf(area2) < 1e-8f)
+			return false;
+		if (area2 < 0.0f)
+			std::reverse(pf.pts.begin(), pf.pts.end());
+
+		const int np = static_cast<int>(pf.pts.size());
+		pf.xmin = pf.xmax = pf.pts[0].x;
+		pf.ymin = pf.ymax = pf.pts[0].y;
+		for (const Point2& p : pf.pts)
+		{
+			pf.xmin = std::min(pf.xmin, p.x); pf.xmax = std::max(pf.xmax, p.x);
+			pf.ymin = std::min(pf.ymin, p.y); pf.ymax = std::max(pf.ymax, p.y);
+		}
+		pf.tol = std::max(1e-3f, 1e-5f * ((pf.xmax - pf.xmin) + (pf.ymax - pf.ymin)));
+
+		// The eave: the side with the lowest midpoint
+		float lowest = 1.0e30f;
+		for (int c = 0; c < np; ++c)
+		{
+			const Point2& a = pf.pts[c];
+			const Point2& b = pf.pts[(c + 1) % np];
+			const float mid = (a.y + b.y) * 0.5f;
+			if (mid < lowest - pf.tol)
+			{
+				lowest = mid;
+				pf.eaveX0 = std::min(a.x, b.x);
+				pf.eaveX1 = std::max(a.x, b.x);
+			}
+		}
+
+		// Convex unless some corner turns clockwise
+		pf.convex = true;
+		for (int c = 0; c < np; ++c)
+		{
+			const Point2& a = pf.pts[c];
+			const Point2& b = pf.pts[(c + 1) % np];
+			const Point2& e = pf.pts[(c + 2) % np];
+			const float cross = (b.x - a.x) * (e.y - b.y) - (b.y - a.y) * (e.x - b.x);
+			if (cross < -pf.tol * pf.tol)
+			{
+				pf.convex = false;
+				break;
+			}
+		}
+		return true;
+	}
+
+	// Pivot positions of the copies on a polygon, in polygon space.
+	//   Rows are spacing[1] apart; the first row sits on the lowest corner (the
+	//   eave). In a row copies are spacing[0] apart, centred on the eave as on
+	//   an edge (as many as fit), and continued to the polygon's sides.
+	//   Every other row is shifted by 'stagger' % of spacing[0].
+	// Without cutting, a copy is kept when its pivot is on the polygon.
+	// With cutting, every copy that may reach into the polygon is kept; the
+	// cut removes the rest.
+	// copyBox: the copy's bounding box around its pivot (rotation and offset applied)
+	std::vector<Point2> GridPositions(const PolygonFrame& pf, const PolyProps& p, const Box3& copyBox)
+	{
+		std::vector<Point2> out;
+		const float sx = std::max(p.spacing[0], 0.01f);
+		const float sy = std::max(p.spacing[1], 0.01f);
+
+		const float eaveLen = pf.eaveX1 - pf.eaveX0;
+		const int fit = std::max(1, static_cast<int>(eaveLen / sx + 1e-3f));
+		const float base = pf.eaveX0 + (eaveLen - (fit - 1) * sx) * 0.5f;
+		const float shift = p.stagger * 0.01f * sx;
+
+		// Range the pivots must lie in
+		float xlo, xhi, yhi;
+		if (p.trim)
+		{
+			xlo = pf.xmin - copyBox.pmax.x;
+			xhi = pf.xmax - copyBox.pmin.x;
+			yhi = pf.ymax - copyBox.pmin.y;
+		}
+		else
+		{
+			xlo = pf.xmin - pf.tol;
+			xhi = pf.xmax + pf.tol;
+			yhi = pf.ymax + pf.tol;
+		}
+
+		for (int r = 0; ; ++r)
+		{
+			const float y = pf.ymin + r * sy;
+			if (y > yhi)
+				break;
+			const float rowBase = base + ((r & 1) ? shift : 0.0f);
+			const int j0 = static_cast<int>(ceilf((xlo - rowBase) / sx));
+			const int j1 = static_cast<int>(floorf((xhi - rowBase) / sx));
+			for (int j = j0; j <= j1; ++j)
+			{
+				const Point2 g(rowBase + j * sx, y);
+				if (!p.trim && !InsidePolygon(pf.pts, g, pf.tol))
+					continue;
+				out.push_back(g);
+				if (static_cast<int>(out.size()) >= kMaxCopiesPerPolygon)
+					return out;
+			}
+		}
+		return out;
+	}
+
+	// Cut a copy (given in polygon space) at the polygon border and cap the
+	// holes the cut leaves. The cut planes stand on the polygon's sides,
+	// perpendicular to the polygon.
+	// Convex polygons are cut one side at a time, so every cap is flat.
+	// Concave polygons are sliced along every side's line first and the parts
+	// outside the polygon removed together; a cap that turns a corner then
+	// isn't flat.
+	// Returns false if nothing of the copy is left on the polygon.
+	bool CutAndCapToPolygon(MNMesh& m, const PolygonFrame& pf)
+	{
+		const float tol = pf.tol;
+		const Box3 box = m.getBoundingBox();
+		if (box.pmax.x <= pf.xmin + tol || box.pmin.x >= pf.xmax - tol ||
+			box.pmax.y <= pf.ymin + tol || box.pmin.y >= pf.ymax - tol)
+			return false; // entirely beside the polygon
+
+		struct Plane { Point3 n; float off; };
+		std::vector<Plane> cuts;
+
+		const int np = static_cast<int>(pf.pts.size());
+		for (int i = 0; i < np; ++i)
+		{
+			const Point2& a = pf.pts[i];
+			const Point2& b = pf.pts[(i + 1) % np];
+			const float len = sqrtf((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+			if (len < 1e-6f)
+				continue;
+			// Outward normal of a counter-clockwise polygon's side
+			Point3 n((b.y - a.y) / len, -(b.x - a.x) / len, 0.0f);
+			const float off = n.x * a.x + n.y * a.y;
+
+			float lo, hi;
+			PlaneRange(m, n, lo, hi);
+			if (hi <= off + tol)
+				continue; // wholly on the inner side of this side
+			if (lo >= off - tol)
+			{
+				if (pf.convex)
+					return false; // wholly outside
+				continue;
+			}
+
+			m.Slice(n, off, MNEPS, false, false);
+			if (pf.convex)
+			{
+				DeleteFacesWhere(m, [&](const Point3& c) { return DotProd(n, c) > off; });
+				if (m.numf == 0)
+					return false;
+				CapHolesWhere(m, [&](const Point3& p) { return fabsf(DotProd(n, p) - off) < tol; });
+			}
+			else
+				cuts.push_back({ n, off });
+		}
+
+		if (!pf.convex)
+		{
+			if (cuts.empty())
+			{
+				// Crosses no side: wholly inside or wholly outside
+				Point3 c(0, 0, 0);
+				int count = 0;
+				for (int i = 0; i < m.numv; ++i)
+					if (!m.v[i].GetFlag(MN_DEAD)) { c += m.v[i].p; ++count; }
+				return count > 0 && InsidePolygon(pf.pts, Point2(c.x / count, c.y / count), tol);
+			}
+			DeleteFacesWhere(m, [&](const Point3& c) { return !InsidePolygon(pf.pts, Point2(c.x, c.y), 0.0f); });
+			if (m.numf == 0)
+				return false;
+			CapHolesWhere(m, [&](const Point3& p)
+			{
+				for (const Plane& pl : cuts)
+					if (fabsf(DotProd(pl.n, p) - pl.off) < tol)
+						return true;
+				return false;
+			});
+		}
+		return m.numf > 0;
+	}
+
+	// Bounding box of a mesh after a transform
+	Box3 TransformedBox(const MNMesh& m, const Matrix3& tm)
+	{
+		Box3 box;
+		for (int i = 0; i < m.numv; ++i)
+			if (!m.v[i].GetFlag(MN_DEAD))
+				box += m.v[i].p * tm;
+		return box;
+	}
+}
+
+// Settings and object for one polygon: the panel values while previewing a
+// selected polygon, otherwise the polygon's saved settings. False if none apply.
+bool RoofDesigner::PropsForPoly(int fi, RoofDesignerData* d, bool preview, const PolyProps& panel, INode* panelNode,
+	const PolyProps*& props, INode*& node)
+{
+	if (preview && fi < d->faceSel.GetSize() && d->faceSel[fi])
+	{
+		props = &panel;
+		node = panelNode;
+	}
+	else
+	{
+		auto it = d->polyProps.find(fi);
+		if (it == d->polyProps.end())
+			return false;
+		props = &it->second;
+		node = SavedNode(pb_poly_nodes, props->node);
+	}
+	return node != nullptr;
+}
+
+void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out)
+{
+	// While editing at the Polygon level, selected polygons preview the panel values
+	const bool preview = ip && editMod == this && selLevel == SEL_POLY;
+	const PolyProps panel = PolyPanelProps(t);
+	INode* panelNode = preview ? pblock->GetINode(pb_poly_object, t) : nullptr;
+
+	for (int fi = 0; fi < mesh.numf; ++fi)
+	{
+		if (mesh.f[fi].GetFlag(MN_DEAD))
+			continue;
+
+		const PolyProps* props = nullptr;
+		INode* node = nullptr;
+		if (!PropsForPoly(fi, d, preview, panel, panelNode, props, node))
+			continue;
+
+		const MNMesh* src = sources.Get(node);
+		PolygonFrame pf;
+		if (!src || !MakePolygonFrame(mesh, fi, pf))
+			continue;
+
+		const Matrix3 local = CopyLocalTM(props->rot, props->offset);
+		for (const Point2& g : GridPositions(pf, *props, TransformedBox(*src, local)))
+		{
+			Matrix3 place = local;
+			place.Translate(Point3(g.x, g.y, 0.0f));
+
+			MNMesh copy(*src);
+			copy.Transform(place); // polygon space
+			if (props->trim && !CutAndCapToPolygon(copy, pf))
+				continue;
+			copy.Transform(pf.frame); // onto the roof
+			out.Add(copy);
+		}
+	}
+}
+
+//--- Evaluation --------------------------------------------------------------
+
+void RoofDesigner::ModifyObject(TimeValue t, ModContext& mc, ObjectState* os, INode* /*node*/)
+{
+	if (!os->obj->IsSubClassOf(polyObjectClassID))
+		return;
+
+	PolyObject* pobj = static_cast<PolyObject*>(os->obj);
+	MNMesh& mesh = pobj->GetMesh();
+	if (!mesh.GetFlag(MN_MESH_FILLED_IN))
+		mesh.FillInMesh();
+
+	RoofDesignerData* d = static_cast<RoofDesignerData*>(mc.localData);
+	if (!d)
+		mc.localData = d = new RoofDesignerData(mesh);
+
+	// Cache the input mesh for hit testing and display
+	d->SetCache(mesh);
+
+	// Pass our selection up the stack
+	BitArray edgeSel = d->edgeSel;
+	BitArray faceSel = d->faceSel;
+	edgeSel.SetSize(mesh.ENum(), TRUE);
+	faceSel.SetSize(mesh.FNum(), TRUE);
+	mesh.EdgeSelect(edgeSel);
+	mesh.FaceSelect(faceSel);
+	mesh.selLevel = kMeshSelLevel[selLevel];
+
+	// Keep each face's edge-selection flags in sync with the edge selection,
+	// because FillInMesh rebuilds edge selection from them.
+	for (int fi = 0; fi < mesh.numf; ++fi)
+	{
+		MNFace& f = mesh.f[fi];
+		if (f.GetFlag(MN_DEAD))
+			continue;
+		for (int c = 0; c < f.deg; ++c)
+			f.edgsel.Set(c, mesh.e[f.edg[c]].GetFlag(MN_SEL));
+	}
+
+	// Show the selection in the viewport
+	mesh.dispFlags &= ~(MNDISP_VERTTICKS | MNDISP_SELVERTS | MNDISP_SELEDGES | MNDISP_SELFACES);
+	mesh.SetDispFlag(kLevelDispFlag[selLevel]);
+
+	// Add copies of the edge and polygon objects. They are appended after the
+	// roof, so roof edge and face indices (and the selection above) stay valid.
+	if (pblock)
+	{
+		SourceMeshCache sources(t, mesh);
+		CopyCollector copies;
+		DistributeAlongEdges(t, mesh, d, sources, copies);
+		DistributeOverPolygons(t, mesh, d, sources, copies);
+		copies.AppendTo(mesh);
+	}
+
+	pobj->SetChannelValidity(SELECT_CHAN_NUM, pobj->ChannelValidity(t, SELECT_CHAN_NUM));
+	const Interval nodesValid = NodesValidity(t);
+	pobj->UpdateValidity(GEOM_CHAN_NUM, nodesValid);
+	pobj->UpdateValidity(TOPO_CHAN_NUM, nodesValid);
+	pobj->UpdateValidity(TEXMAP_CHAN_NUM, nodesValid);
+	pobj->UpdateValidity(VERT_COLOR_CHAN_NUM, nodesValid);
 }
 
 void RoofDesigner::NotifyInputChanged(const Interval& /*changeInt*/, PartID partID, RefMessage /*message*/, ModContext* mc)
@@ -915,15 +1452,15 @@ void RoofDesigner::EndEditParams(IObjParam* iop, ULONG flags, Animatable* next)
 
 	ip = nullptr;
 	editMod = nullptr;
-	edgeDlgProc.mod = nullptr;
+	levelDlgProc.mod = nullptr;
 
 	TimeValue t = iop->GetTime();
 	ClearAFlag(A_MOD_BEING_EDITED);
 	NotifyDependents(Interval(t, t), PART_ALL, REFMSG_END_EDIT);
 	NotifyDependents(Interval(t, t), PART_ALL, REFMSG_MOD_DISPLAY_OFF);
 
-	// The Edge-level preview only exists while editing; drop it
-	if (selLevel == SEL_EDGE)
+	// The Edge / Polygon level preview only exists while editing; drop it
+	if (selLevel != SEL_OBJECT)
 		NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
 }
 
@@ -955,7 +1492,7 @@ void RoofDesigner::ActivateSubobjSel(int level, XFormModes& modes)
 
 	if (ip)
 		ip->PipeSelLevelChanged();
-	// Entering/leaving the Edge level turns the preview on/off, so geometry changes too
+	// Entering/leaving the Edge or Polygon level turns its preview on/off, so geometry changes too
 	NotifyDependents(FOREVER, PART_SELECT | PART_DISPLAY | PART_SUBSEL_TYPE | PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
 }
 
@@ -973,18 +1510,12 @@ void RoofDesigner::UpdateLevelRollout()
 	if (r.mapID < 0)
 		return;
 
-	ParamMap2UserDlgProc* proc = nullptr;
-	if (selLevel == SEL_EDGE)
-	{
-		edgeDlgProc.mod = this;
-		proc = &edgeDlgProc;
-	}
-
+	levelDlgProc.mod = this;
 	levelMap = CreateCPParamMap2(r.mapID, pblock, ip, hInstance,
-		MAKEINTRESOURCE(r.dialogID), GetString(r.titleID), 0, proc);
+		MAKEINTRESOURCE(r.dialogID), GetString(r.titleID), 0, &levelDlgProc);
 	levelMapLevel = selLevel;
 
-	UpdateEdgeStatus();
+	UpdateLevelStatus();
 }
 
 //--- Edge rollout: Shared Properties ----------------------------------------
@@ -999,7 +1530,7 @@ void RoofDesigner::SaveToSelectedEdges()
 	theHold.Begin();
 
 	EdgeProps p = PanelProps(t);
-	p.node = EdgeNodeIndex(pblock->GetINode(pb_edge_object, t));
+	p.node = SavedNodeIndex(pb_edge_nodes, pblock->GetINode(pb_edge_object, t));
 
 	ModContextList list;
 	INodeTab nodes;
@@ -1017,8 +1548,8 @@ void RoofDesigner::SaveToSelectedEdges()
 	nodes.DisposeTemporary();
 
 	theHold.Accept(GetString(IDS_UNDO_SAVE_EDGES));
-	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO, REFMSG_CHANGE);
-	UpdateEdgeStatus();
+	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
+	UpdateLevelStatus();
 	ip->RedrawViews(t);
 }
 
@@ -1046,8 +1577,8 @@ void RoofDesigner::RemoveFromSelectedEdges()
 	nodes.DisposeTemporary();
 
 	theHold.Accept(GetString(IDS_UNDO_REMOVE_EDGES));
-	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO, REFMSG_CHANGE);
-	UpdateEdgeStatus();
+	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
+	UpdateLevelStatus();
 	ip->RedrawViews(ip->GetTime());
 }
 
@@ -1080,7 +1611,7 @@ void RoofDesigner::LoadSelectedEdgeSettings()
 	// Loading into the panel is part of selecting, not a separate undo step
 	const TimeValue t = ip->GetTime();
 	theHold.Suspend();
-	pblock->SetValue(pb_edge_object, t, EdgeNode(found->node));
+	pblock->SetValue(pb_edge_object, t, SavedNode(pb_edge_nodes, found->node));
 	pblock->SetValue(pb_edge_spacing, t, found->spacing);
 	pblock->SetValue(pb_edge_count, t, found->count);
 	pblock->SetValue(pb_edge_trim, t, found->trim);
@@ -1093,15 +1624,139 @@ void RoofDesigner::LoadSelectedEdgeSettings()
 	theHold.Resume();
 }
 
-// "Selected: N   Saved: M" under the Shared Properties buttons
-void RoofDesigner::UpdateEdgeStatus()
+//--- Polygon rollout: Shared Properties -------------------------------------
+
+// Store the panel values on every selected polygon
+void RoofDesigner::SaveToSelectedPolys()
 {
-	if (!ip || editMod != this || !levelMap || levelMapLevel != SEL_EDGE)
+	if (!ip || selLevel != SEL_POLY)
+		return;
+
+	const TimeValue t = ip->GetTime();
+	theHold.Begin();
+
+	PolyProps p = PolyPanelProps(t);
+	p.node = SavedNodeIndex(pb_poly_nodes, pblock->GetINode(pb_poly_object, t));
+
+	ModContextList list;
+	INodeTab nodes;
+	ip->GetModContexts(list, nodes);
+	for (int i = 0; i < list.Count(); ++i)
+	{
+		RoofDesignerData* d = static_cast<RoofDesignerData*>(list[i]->localData);
+		if (!d || !d->faceSel.NumberSet())
+			continue;
+		theHold.Put(new PolyPropsRestore(this, d));
+		for (int f = 0; f < d->faceSel.GetSize(); ++f)
+			if (d->faceSel[f])
+				d->polyProps[f] = p;
+	}
+	nodes.DisposeTemporary();
+
+	theHold.Accept(GetString(IDS_UNDO_SAVE_POLYS));
+	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
+	UpdateLevelStatus();
+	ip->RedrawViews(t);
+}
+
+// Remove saved settings from every selected polygon
+void RoofDesigner::RemoveFromSelectedPolys()
+{
+	if (!ip || selLevel != SEL_POLY)
+		return;
+
+	theHold.Begin();
+
+	ModContextList list;
+	INodeTab nodes;
+	ip->GetModContexts(list, nodes);
+	for (int i = 0; i < list.Count(); ++i)
+	{
+		RoofDesignerData* d = static_cast<RoofDesignerData*>(list[i]->localData);
+		if (!d || d->polyProps.empty())
+			continue;
+		theHold.Put(new PolyPropsRestore(this, d));
+		for (int f = 0; f < d->faceSel.GetSize(); ++f)
+			if (d->faceSel[f])
+				d->polyProps.erase(f);
+	}
+	nodes.DisposeTemporary();
+
+	theHold.Accept(GetString(IDS_UNDO_REMOVE_POLYS));
+	NotifyDependents(FOREVER, PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR, REFMSG_CHANGE);
+	UpdateLevelStatus();
+	ip->RedrawViews(ip->GetTime());
+}
+
+// When the user selects a polygon that has saved settings, show them in the panel
+void RoofDesigner::LoadSelectedPolySettings()
+{
+	if (!ip || selLevel != SEL_POLY)
+		return;
+
+	ModContextList list;
+	INodeTab nodes;
+	ip->GetModContexts(list, nodes);
+	const PolyProps* found = nullptr;
+	for (int i = 0; i < list.Count() && !found; ++i)
+	{
+		RoofDesignerData* d = static_cast<RoofDesignerData*>(list[i]->localData);
+		if (!d)
+			continue;
+		for (const auto& kv : d->polyProps)
+			if (kv.first < d->faceSel.GetSize() && d->faceSel[kv.first])
+			{
+				found = &kv.second;
+				break;
+			}
+	}
+	nodes.DisposeTemporary();
+	if (!found)
+		return;
+
+	// Loading into the panel is part of selecting, not a separate undo step
+	const TimeValue t = ip->GetTime();
+	theHold.Suspend();
+	pblock->SetValue(pb_poly_object, t, SavedNode(pb_poly_nodes, found->node));
+	pblock->SetValue(pb_poly_spacing_x, t, found->spacing[0]);
+	pblock->SetValue(pb_poly_spacing_y, t, found->spacing[1]);
+	pblock->SetValue(pb_poly_stagger, t, found->stagger);
+	pblock->SetValue(pb_poly_trim, t, found->trim);
+	pblock->SetValue(pb_poly_rot_x, t, found->rot[0]);
+	pblock->SetValue(pb_poly_rot_y, t, found->rot[1]);
+	pblock->SetValue(pb_poly_rot_z, t, found->rot[2]);
+	pblock->SetValue(pb_poly_offset_x, t, found->offset[0]);
+	pblock->SetValue(pb_poly_offset_y, t, found->offset[1]);
+	pblock->SetValue(pb_poly_offset_z, t, found->offset[2]);
+	theHold.Resume();
+}
+
+//--- Status line ------------------------------------------------------------
+
+namespace
+{
+	// Selected count, how many of those have saved settings, and total saved
+	template <class MapT>
+	void CountSaved(const BitArray& sel, const MapT& saved, int& selected, int& savedSelected, int& total)
+	{
+		selected += sel.NumberSet();
+		total += static_cast<int>(saved.size());
+		for (const auto& kv : saved)
+			if (kv.first < sel.GetSize() && sel[kv.first])
+				++savedSelected;
+	}
+}
+
+// "3 selected (1 saved), 12 saved" under the Shared Properties buttons
+void RoofDesigner::UpdateLevelStatus()
+{
+	if (!ip || editMod != this || !levelMap || levelMapLevel == SEL_OBJECT)
 		return;
 	HWND hWnd = levelMap->GetHWnd();
 	if (!hWnd)
 		return;
 
+	const bool edges = levelMapLevel == SEL_EDGE;
 	int selected = 0, savedSelected = 0, saved = 0;
 	ModContextList list;
 	INodeTab nodes;
@@ -1111,18 +1766,14 @@ void RoofDesigner::UpdateEdgeStatus()
 		RoofDesignerData* d = static_cast<RoofDesignerData*>(list[i]->localData);
 		if (!d)
 			continue;
-		selected += d->edgeSel.NumberSet();
-		saved += static_cast<int>(d->edgeProps.size());
-		for (const auto& kv : d->edgeProps)
-			if (kv.first < d->edgeSel.GetSize() && d->edgeSel[kv.first])
-				++savedSelected;
+		if (edges) CountSaved(d->edgeSel, d->edgeProps, selected, savedSelected, saved);
+		else       CountSaved(d->faceSel, d->polyProps, selected, savedSelected, saved);
 	}
 	nodes.DisposeTemporary();
 
 	MSTR text;
-	// e.g. "3 selected (1 saved), 12 saved"
 	text.printf(_T("%d selected (%d saved), %d saved"), selected, savedSelected, saved);
-	SetDlgItemText(hWnd, IDC_EDGE_STATUS, text.data());
+	SetDlgItemText(hWnd, edges ? IDC_EDGE_STATUS : IDC_POLY_STATUS, text.data());
 }
 
 void RoofDesigner::DestroyLevelRollout()
@@ -1135,13 +1786,13 @@ void RoofDesigner::DestroyLevelRollout()
 
 void RoofDesigner::LocalDataChanged()
 {
-	// At the Edge level the selected edges preview the panel values, so a
-	// selection change can also change the geometry.
+	// At the Edge / Polygon level the selection previews the panel values, so
+	// a selection change can also change the geometry.
 	PartID parts = PART_SELECT;
-	if (selLevel == SEL_EDGE)
+	if (selLevel != SEL_OBJECT)
 		parts |= PART_GEOM | PART_TOPO | PART_TEXMAP | PART_VERTCOLOR;
 	NotifyDependents(FOREVER, parts, REFMSG_CHANGE);
-	UpdateEdgeStatus();
+	UpdateLevelStatus();
 }
 
 //--- Hit testing and selection -----------------------------------------------
@@ -1237,6 +1888,8 @@ void RoofDesigner::SelectSubComponent(HitRecord* firstHit, BOOL selected, BOOL a
 
 	if (selLevel == SEL_EDGE)
 		LoadSelectedEdgeSettings();
+	else if (selLevel == SEL_POLY)
+		LoadSelectedPolySettings();
 	LocalDataChanged();
 }
 
@@ -1505,7 +2158,51 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 		isave->EndChunk();
 	}
 
+	// Per-polygon settings: number of records, then for each:
+	// face, node, spacing[2], stagger, trim, rot[3], offset[3]
+	if (!d->polyProps.empty())
+	{
+		ULONG nb;
+		isave->BeginChunk(POLYPROPS_CHUNK);
+		int records = static_cast<int>(d->polyProps.size());
+		isave->Write(&records, sizeof(records), &nb);
+		for (const auto& kv : d->polyProps)
+		{
+			int face = kv.first;
+			const PolyProps& p = kv.second;
+			isave->Write(&face, sizeof(face), &nb);
+			isave->Write(&p.node, sizeof(p.node), &nb);
+			isave->Write(p.spacing, sizeof(p.spacing), &nb);
+			isave->Write(&p.stagger, sizeof(p.stagger), &nb);
+			isave->Write(&p.trim, sizeof(p.trim), &nb);
+			isave->Write(p.rot, sizeof(p.rot), &nb);
+			isave->Write(p.offset, sizeof(p.offset), &nb);
+		}
+		isave->EndChunk();
+	}
+
 	return IO_OK;
+}
+
+static IOResult LoadPolyProps(ILoad* iload, PolyPropsMap& props)
+{
+	ULONG nb;
+	int records = 0;
+	IOResult res = iload->Read(&records, sizeof(records), &nb);
+	for (int i = 0; i < records && res == IO_OK; ++i)
+	{
+		int face = 0;
+		PolyProps p;
+		res = iload->Read(&face, sizeof(face), &nb);
+		if (res == IO_OK) res = iload->Read(&p.node, sizeof(p.node), &nb);
+		if (res == IO_OK) res = iload->Read(p.spacing, sizeof(p.spacing), &nb);
+		if (res == IO_OK) res = iload->Read(&p.stagger, sizeof(p.stagger), &nb);
+		if (res == IO_OK) res = iload->Read(&p.trim, sizeof(p.trim), &nb);
+		if (res == IO_OK) res = iload->Read(p.rot, sizeof(p.rot), &nb);
+		if (res == IO_OK) res = iload->Read(p.offset, sizeof(p.offset), &nb);
+		if (res == IO_OK) props[face] = p;
+	}
+	return res;
 }
 
 // version: 1 = no count/trim, 2 = adds count, 3 = adds trim.
@@ -1548,6 +2245,7 @@ IOResult RoofDesigner::LoadLocalData(ILoad* iload, LocalModData** pld)
 		case EDGEPROPS_CHUNK:    res = LoadEdgeProps(iload, d->edgeProps, 1); break;
 		case EDGEPROPS_V2_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 2); break;
 		case EDGEPROPS_V3_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 3); break;
+		case POLYPROPS_CHUNK:    res = LoadPolyProps(iload, d->polyProps); break;
 		}
 		iload->CloseChunk();
 		if (res != IO_OK)

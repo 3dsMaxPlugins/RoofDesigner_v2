@@ -63,11 +63,50 @@ BEGIN
 END
 
 // Shown only at the Polygon sub-object level
-IDD_POLY_PANEL DIALOGEX 0, 0, 108, 30
+IDD_POLY_PANEL DIALOGEX 0, 0, 108, 283
 STYLE WS_CHILD | WS_VISIBLE
 FONT 8, "Microsoft Sans Serif", 0, 0, 0x0
 BEGIN
-    CTEXT           "Polygon controls go here",IDC_STATIC,7,10,94,10
+    GROUPBOX        "Object",IDC_STATIC,4,2,100,103
+    CONTROL         "Pick Object",IDC_POLY_PICK,"CustButton",WS_TABSTOP,10,14,88,14
+    LTEXT           "Spacing X:",IDC_STATIC,10,34,36,8
+    CONTROL         "",IDC_POLY_SPACING_X_EDIT,"CustEdit",WS_TABSTOP,48,33,38,10
+    CONTROL         "",IDC_POLY_SPACING_X_SPIN,"SpinnerControl",0x0,87,33,7,10
+    LTEXT           "Spacing Y:",IDC_STATIC,10,47,36,8
+    CONTROL         "",IDC_POLY_SPACING_Y_EDIT,"CustEdit",WS_TABSTOP,48,46,38,10
+    CONTROL         "",IDC_POLY_SPACING_Y_SPIN,"SpinnerControl",0x0,87,46,7,10
+    LTEXT           "Stagger %:",IDC_STATIC,10,60,36,8
+    CONTROL         "",IDC_POLY_STAGGER_EDIT,"CustEdit",WS_TABSTOP,48,59,38,10
+    CONTROL         "",IDC_POLY_STAGGER_SPIN,"SpinnerControl",0x0,87,59,7,10
+    LTEXT           "X along rows, Y up the slope; rows start at the eave",IDC_STATIC,10,72,88,16
+    CONTROL         "Cut && Cap at Border",IDC_POLY_TRIM,"CustButton",WS_TABSTOP,10,87,88,14
+
+    GROUPBOX        "Rotation",IDC_STATIC,4,109,100,50
+    LTEXT           "X:",IDC_STATIC,10,121,34,8
+    CONTROL         "",IDC_POLY_ROT_X_EDIT,"CustEdit",WS_TABSTOP,48,120,38,10
+    CONTROL         "",IDC_POLY_ROT_X_SPIN,"SpinnerControl",0x0,87,120,7,10
+    LTEXT           "Y:",IDC_STATIC,10,133,34,8
+    CONTROL         "",IDC_POLY_ROT_Y_EDIT,"CustEdit",WS_TABSTOP,48,132,38,10
+    CONTROL         "",IDC_POLY_ROT_Y_SPIN,"SpinnerControl",0x0,87,132,7,10
+    LTEXT           "Z:",IDC_STATIC,10,145,34,8
+    CONTROL         "",IDC_POLY_ROT_Z_EDIT,"CustEdit",WS_TABSTOP,48,144,38,10
+    CONTROL         "",IDC_POLY_ROT_Z_SPIN,"SpinnerControl",0x0,87,144,7,10
+
+    GROUPBOX        "Offset",IDC_STATIC,4,163,100,50
+    LTEXT           "Row X:",IDC_STATIC,10,175,36,8
+    CONTROL         "",IDC_POLY_OFFSET_X_EDIT,"CustEdit",WS_TABSTOP,48,174,38,10
+    CONTROL         "",IDC_POLY_OFFSET_X_SPIN,"SpinnerControl",0x0,87,174,7,10
+    LTEXT           "Slope Y:",IDC_STATIC,10,187,36,8
+    CONTROL         "",IDC_POLY_OFFSET_Y_EDIT,"CustEdit",WS_TABSTOP,48,186,38,10
+    CONTROL         "",IDC_POLY_OFFSET_Y_SPIN,"SpinnerControl",0x0,87,186,7,10
+    LTEXT           "Up Z:",IDC_STATIC,10,199,36,8
+    CONTROL         "",IDC_POLY_OFFSET_Z_EDIT,"CustEdit",WS_TABSTOP,48,198,38,10
+    CONTROL         "",IDC_POLY_OFFSET_Z_SPIN,"SpinnerControl",0x0,87,198,7,10
+
+    GROUPBOX        "Shared Properties",IDC_STATIC,4,217,100,62
+    CONTROL         "Save to Selected Polygons",IDC_POLY_SAVE,"CustButton",WS_TABSTOP,10,229,88,14
+    CONTROL         "Remove from Selected",IDC_POLY_REMOVE,"CustButton",WS_TABSTOP,10,246,88,14
+    LTEXT           "",IDC_POLY_STATUS,10,264,88,10
 END
 
 #ifdef APSTUDIO_INVOKED
@@ -108,6 +147,15 @@ BEGIN
     IDS_UNDO_REMOVE_EDGES   "Remove Edge Properties"
     IDS_EDGE_COUNT          "Count"
     IDS_EDGE_TRIM           "Cut and Cap at Edge Ends"
+    IDS_POLY_OBJECT         "Polygon Object"
+    IDS_POLY_SPACING_X      "Spacing X"
+    IDS_POLY_SPACING_Y      "Spacing Y"
+    IDS_POLY_STAGGER        "Row Stagger"
+    IDS_POLY_NODES          "Polygon Objects"
+    IDS_POLY_PICK_PROMPT    "Pick an object to distribute over the polygons"
+    IDS_UNDO_SAVE_POLYS     "Save Polygon Properties"
+    IDS_UNDO_REMOVE_POLYS   "Remove Polygon Properties"
+    IDS_POLY_TRIM           "Cut and Cap at Polygon Border"
 END
 
 #endif    // English (U.S.) resources

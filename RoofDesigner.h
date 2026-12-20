@@ -41,4 +41,20 @@ enum
 	pb_edge_nodes,      // every object saved onto an edge (edges store an index into this)
 	pb_edge_count,      // copies per edge, placed pb_edge_spacing apart; 0 = as many as fit
 	pb_edge_trim,       // cut copies at the edge ends and cap the holes
+
+	// Polygon rollout: the "shared" settings being edited.
+	// Polygon space: X along a row (horizontal, parallel to the eave),
+	// Y up the slope, Z = polygon normal.
+	pb_poly_object,     // object distributed over the polygon
+	pb_poly_spacing_x,  // distance between copies in a row
+	pb_poly_spacing_y,  // distance between rows
+	pb_poly_stagger,    // every other row is shifted by this % of pb_poly_spacing_x
+	pb_poly_rot_x,      // rotation of each copy around its pivot (polygon space)
+	pb_poly_rot_y,
+	pb_poly_rot_z,
+	pb_poly_offset_x,   // offset along the row
+	pb_poly_offset_y,   // offset up the slope
+	pb_poly_offset_z,   // offset up from the roof surface
+	pb_poly_trim,       // cut copies at the polygon border and cap the holes
+	pb_poly_nodes,      // every object saved onto a polygon (polygons store an index into this)
 };
