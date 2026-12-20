@@ -10,8 +10,12 @@
 //**************************************************************************/
 
 #include "RoofDesigner.h"
+#include <ISceneEventManager.h>
+#include <modstack.h>
+#include <notify.h>
 #include <algorithm>
 #include <map>
+#include <set>
 #include <vector>
 
 #define RoofDesigner_CLASS_ID Class_ID(0x61f2c9cc, 0x18fdb2ed)
@@ -39,8 +43,10 @@ static const int   kHitLevel[]      = { 0,             SUBHIT_MNEDGES,  SUBHIT_M
 #define EDGEPROPS_V2_CHUNK 0x0310 // v2: adds count
 #define EDGEPROPS_V3_CHUNK 0x0320 // v3: adds trim (cut and cap)
 #define EDGEPROPS_V4_CHUNK 0x0330 // v4: adds auto spacing and overlap
+#define EDGEPROPS_V5_CHUNK 0x0340 // v5: adds material ID and the edge's position
 #define POLYPROPS_CHUNK    0x0400 // v1
 #define POLYPROPS_V2_CHUNK 0x0410 // v2: adds auto spacing and overlap
+#define POLYPROPS_V3_CHUNK 0x0420 // v3: adds material ID and the polygon's position
 
 // Modifier stack icons (same ones Editable Poly uses)
 static GenSubObjType SOT_Edge(_T("Edge"), _T("CommandPanel/Modify/ModifierStack/EdgeStack"), 0);
@@ -62,6 +68,12 @@ struct EdgeProps
 	float offset[3] = { 0, 0, 0 }; // edge space: along, side, up
 	int   autoSpacing = 0;         // 1 = spacing from the object's length (spacing ignored)
 	float overlap = 0.0f;          // with autoSpacing: % of the object's length
+	int   mtlID = 0;               // material ID of the copies (1-based); 0 = the object's own IDs
+
+	// Where the edge is (its two ends), so the settings can find their edge
+	// again if the edge numbers change below the modifier
+	int    hasSig = 0;
+	Point3 sig[2] = { Point3(0, 0, 0), Point3(0, 0, 0) };
 };
 
 using EdgePropsMap = std::map<int, EdgeProps>; // edge index -> settings
@@ -80,9 +92,90 @@ struct PolyProps
 	float offset[3] = { 0, 0, 0 };     // polygon space: row, slope, up
 	int   autoSpacing = 0;             // 1 = spacing from the object's size (spacing[] ignored)
 	float overlap[2] = { 0.0f, 0.0f }; // with autoSpacing: % of the object's width / length
+	int   mtlID = 0;                   // material ID of the copies (1-based); 0 = the object's own IDs
+
+	// Where the polygon is (its centre and number of sides), so the settings
+	// can find their polygon again if the polygon numbers change below the modifier
+	int    hasSig = 0;
+	Point3 sigCenter = Point3(0, 0, 0);
+	int    sigDeg = 0;
 };
 
 using PolyPropsMap = std::map<int, PolyProps>; // face index -> settings
+
+//=============================================================================
+// Finding saved settings' edges and polygons again after a topology change
+//=============================================================================
+
+namespace
+{
+	bool Near(const Point3& a, const Point3& b, float tol) { return LengthSquared(a - b) <= tol * tol; }
+
+	void SetSignature(const MNMesh& m, int ei, EdgeProps& p)
+	{
+		p.sig[0] = m.v[m.e[ei].v1].p;
+		p.sig[1] = m.v[m.e[ei].v2].p;
+		p.hasSig = 1;
+	}
+	bool EdgeMatches(const MNMesh& m, int ei, const EdgeProps& p, float tol)
+	{
+		if (ei < 0 || ei >= m.nume || m.e[ei].GetFlag(MN_DEAD))
+			return false;
+		const Point3& a = m.v[m.e[ei].v1].p;
+		const Point3& b = m.v[m.e[ei].v2].p;
+		return (Near(a, p.sig[0], tol) && Near(b, p.sig[1], tol)) ||
+		       (Near(a, p.sig[1], tol) && Near(b, p.sig[0], tol));
+	}
+
+	Point3 FaceCenter(const MNMesh& m, int fi)
+	{
+		const MNFace& f = m.f[fi];
+		Point3 c(0, 0, 0);
+		for (int k = 0; k < f.deg; ++k)
+			c += m.v[f.vtx[k]].p;
+		return f.deg > 0 ? c / static_cast<float>(f.deg) : c;
+	}
+	void SetSignature(const MNMesh& m, int fi, PolyProps& p)
+	{
+		p.sigCenter = FaceCenter(m, fi);
+		p.sigDeg = m.f[fi].deg;
+		p.hasSig = 1;
+	}
+	bool PolyMatches(const MNMesh& m, int fi, const PolyProps& p, float tol)
+	{
+		if (fi < 0 || fi >= m.numf || m.f[fi].GetFlag(MN_DEAD) || m.f[fi].deg != p.sigDeg)
+			return false;
+		return Near(FaceCenter(m, fi), p.sigCenter, tol);
+	}
+
+	// Moves each saved setting to the edge / polygon at its saved position if
+	// its own number now points somewhere else (topology changed below the
+	// modifier). Settings whose position is found nowhere keep their number
+	// (e.g. the roof was reshaped without changing its topology). Positions
+	// are then refreshed, so they follow later edits.
+	template <class MapT, class MatchFn, class CountFn>
+	void ResolveSaved(const MNMesh& m, MapT& props, float tol, MatchFn matches, CountFn count)
+	{
+		if (props.empty())
+			return;
+		MapT resolved;
+		const int n = count(m);
+		for (auto& kv : props)
+		{
+			int index = kv.first;
+			auto p = kv.second;
+			if (p.hasSig && !matches(m, index, p, tol))
+			{
+				for (int i = 0; i < n; ++i)
+					if (matches(m, i, p, tol)) { index = i; break; }
+			}
+			if (index < n)
+				SetSignature(m, index, p);
+			resolved.emplace(index, p); // the first one wins if two land on the same place
+		}
+		props.swap(resolved);
+	}
+}
 
 //=============================================================================
 // Per-object data: the selection and per-edge settings for one object the
@@ -97,6 +190,19 @@ public:
 	EdgePropsMap edgeProps;
 	PolyPropsMap polyProps;
 	BOOL held = FALSE;
+	Point3 lastUp = Point3(0, 0, 1); // world up in object space, as last used
+
+	// Re-match saved settings to their edges / polygons (see ResolveSaved)
+	void ResolveSaved(const MNMesh& m)
+	{
+		const float tol = std::max(1e-4f, 1e-5f * Length(const_cast<MNMesh&>(m).getBoundingBox().Width()));
+		::ResolveSaved(m, edgeProps, tol,
+			[](const MNMesh& mm, int i, const EdgeProps& p, float t) { return EdgeMatches(mm, i, p, t); },
+			[](const MNMesh& mm) -> int { return mm.nume; });
+		::ResolveSaved(m, polyProps, tol,
+			[](const MNMesh& mm, int i, const PolyProps& p, float t) { return PolyMatches(mm, i, p, t); },
+			[](const MNMesh& mm) -> int { return mm.numf; });
+	}
 
 	RoofDesignerData() = default;
 	explicit RoofDesignerData(MNMesh& m)
@@ -113,6 +219,7 @@ public:
 		d->faceSel = faceSel;
 		d->edgeProps = edgeProps;
 		d->polyProps = polyProps;
+		d->lastUp = lastUp;
 		return d;
 	}
 
@@ -158,7 +265,7 @@ class RoofDesigner : public Modifier
 {
 public:
 	RoofDesigner();
-	~RoofDesigner() override = default;
+	~RoofDesigner() override;
 
 	void DeleteThis() override { delete this; }
 
@@ -237,6 +344,16 @@ public:
 	// "N selected (M saved), K saved" line of the current level's rollout
 	void UpdateLevelStatus();
 
+	// True if dummies are on for edge or polygon copies
+	bool AnyDummies();
+	// Re-evaluate the copies (e.g. after switching between viewport and render)
+	void NotifyCopiesChanged();
+
+	// Every RoofDesigner that exists, for the scene-wide callbacks
+	static std::set<RoofDesigner*>& Instances();
+	// An interactive renderer (ActiveShade) is running: dummies show the real objects
+	static bool interactiveRendering;
+
 	int selLevel = SEL_OBJECT;
 
 protected:
@@ -260,23 +377,21 @@ private:
 	// Edge distribution helpers
 	EdgeProps PanelProps(TimeValue t);
 	void LoadSelectedEdgeSettings();
-	void DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out);
+	void DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d, const Point3& up, SourceMeshCache& sources, CopyCollector& out);
 	bool PropsForEdge(int ei, RoofDesignerData* d, bool preview, const EdgeProps& panel, INode* panelNode,
 		const EdgeProps*& props, INode*& node);
 
 	// Polygon distribution helpers
 	PolyProps PolyPanelProps(TimeValue t);
 	void LoadSelectedPolySettings();
-	void DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out);
+	void DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesignerData* d, const Point3& up, SourceMeshCache& sources, CopyCollector& out);
 	bool PropsForPoly(int fi, RoofDesignerData* d, bool preview, const PolyProps& panel, INode* panelNode,
 		const PolyProps*& props, INode*& node);
 
 	Interval NodesValidity(TimeValue t);
 
-	// True if dummies are on for edge or polygon copies
-	bool AnyDummies();
-	// Re-evaluate the copies (after switching between viewport and render)
-	void NotifyCopiesChanged();
+	// Real objects instead of dummies (rendering, or an interactive renderer running)
+	bool ShowRealObjects() const { return rendering || interactiveRendering; }
 
 	IParamBlock2* pblock = nullptr; // Ref 0
 	bool rendering = false;         // between RenderBegin and RenderEnd
@@ -290,6 +405,7 @@ private:
 };
 
 IObjParam* RoofDesigner::ip = nullptr;
+bool RoofDesigner::interactiveRendering = false;
 RoofDesigner* RoofDesigner::editMod = nullptr;
 SelectModBoxCMode* RoofDesigner::selectMode = nullptr;
 IParamMap2* RoofDesigner::levelMap = nullptr;
@@ -599,6 +715,18 @@ static ParamBlockDesc2 roofdesigner_param_blk(
 		p_ui, map_edge, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_EDGE_OVERLAP_EDIT, IDC_EDGE_OVERLAP_SPIN, 1.0f,
 		p_end,
 
+	// --- Material ID of the copies (0 = the object's own IDs) ---
+	pb_edge_mtl_id, _T("edgeMaterialID"), TYPE_INT, 0, IDS_EDGE_MTL_ID,
+		p_default, 0,
+		p_range, 0, 65535,
+		p_ui, map_edge, TYPE_SPINNER, EDITTYPE_INT, IDC_EDGE_MTL_ID_EDIT, IDC_EDGE_MTL_ID_SPIN, 1.0f,
+		p_end,
+	pb_poly_mtl_id, _T("polyMaterialID"), TYPE_INT, 0, IDS_POLY_MTL_ID,
+		p_default, 0,
+		p_range, 0, 65535,
+		p_ui, map_poly, TYPE_SPINNER, EDITTYPE_INT, IDC_POLY_MTL_ID_EDIT, IDC_POLY_MTL_ID_SPIN, 1.0f,
+		p_end,
+
 	p_end
 );
 
@@ -615,9 +743,32 @@ static const LevelRollout kLevelRollouts[] =
 // RoofDesigner
 //=============================================================================
 
+namespace
+{
+	void RegisterSceneCallbacks();
+	void UnregisterSceneCallbacks();
+}
+
+std::set<RoofDesigner*>& RoofDesigner::Instances()
+{
+	static std::set<RoofDesigner*> instances;
+	return instances;
+}
+
 RoofDesigner::RoofDesigner()
 {
 	GetRoofDesignerDesc()->MakeAutoParamBlocks(this);
+	// The scene callbacks exist while any RoofDesigner does
+	if (Instances().empty())
+		RegisterSceneCallbacks();
+	Instances().insert(this);
+}
+
+RoofDesigner::~RoofDesigner()
+{
+	Instances().erase(this);
+	if (Instances().empty())
+		UnregisterSceneCallbacks();
 }
 
 Interval RoofDesigner::LocalValidity(TimeValue t)
@@ -694,9 +845,20 @@ namespace
 		if (!out.GetFlag(MN_MESH_FILLED_IN))
 			out.FillInMesh();
 
-		// Object offset (pivot -> geometry), so copies sit on the roof by their pivot
-		Matrix3 objOffset = node->GetObjectTM(t) * Inverse(node->GetNodeTM(t));
-		out.Transform(objOffset);
+		// The object as it looks in the scene: its rotation, scale and object
+		// offset (pivot -> geometry), but not its position, so copies sit on
+		// the roof by their pivot
+		Matrix3 tm = node->GetObjectTM(t);
+		tm.NoTrans();
+		out.Transform(tm);
+
+		// A mirrored object (negative scale) turns its faces inside out: flip them back
+		if (tm.Parity())
+		{
+			for (int fi = 0; fi < out.numf; ++fi)
+				out.f[fi].SetFlag(MN_SEL); // (cleared below)
+			out.FlipFaceNormals(MN_SEL);
+		}
 
 		// Don't carry the source's selection into the roof
 		out.ClearVFlags(MN_SEL);
@@ -920,6 +1082,7 @@ EdgeProps RoofDesigner::PanelProps(TimeValue t)
 	p.offset[2] = pblock->GetFloat(pb_edge_offset_z, t);
 	p.autoSpacing = pblock->GetInt(pb_edge_auto_spacing, t);
 	p.overlap   = pblock->GetFloat(pb_edge_overlap, t);
+	p.mtlID     = pblock->GetInt(pb_edge_mtl_id, t);
 	return p;
 }
 
@@ -947,47 +1110,58 @@ namespace
 		return positions;
 	}
 
-	// Cut a copy (given in edge space, edge from x = 0 to x = length) at the edge
-	// ends and cap the holes the cut leaves.
-	// Returns false if nothing of the copy is left on the edge.
-	bool CutAndCapToEdge(MNMesh& m, float length)
+	// A cut plane: the part of a copy where DotProd(n, p) > off is cut away
+	struct CutPlane
 	{
-		const float tol = 1e-3f;
-		const Box3 box = m.getBoundingBox();
-		if (box.pmax.x <= tol || box.pmin.x >= length - tol)
-			return false; // entirely beyond one end
+		Point3 n;
+		float off;
+	};
 
-		const bool cutStart = box.pmin.x < -tol;
-		const bool cutEnd = box.pmax.x > length + tol;
-		if (!cutStart && !cutEnd)
-			return true; // fits; nothing to cut
-
-		// Slice only splits faces along the planes (as Edit Poly uses it); the
-		// faces beyond the edge ends are then deleted here.
-		if (cutEnd)
+	// Cut a copy by planes one after another, capping each cut, so every cap
+	// is flat. Right for a convex region (the inner sides of all planes).
+	// Returns false if nothing of the copy is left.
+	bool ClipConvex(MNMesh& m, const CutPlane* planes, int count, float tol)
+	{
+		for (int i = 0; i < count; ++i)
 		{
-			Point3 n(1.0f, 0.0f, 0.0f);
-			m.Slice(n, length, MNEPS, false, false);
+			Point3 n = planes[i].n;
+			const float off = planes[i].off;
+			float lo, hi;
+			PlaneRange(m, n, lo, hi);
+			if (hi <= off + tol)
+				continue; // wholly on the inner side
+			if (lo >= off - tol)
+				return false; // wholly outside
+
+			// Slice only splits faces along the plane (as Edit Poly uses it);
+			// the faces beyond it are then deleted here.
+			m.Slice(n, off, MNEPS, false, false);
+			DeleteFacesWhere(m, [&](const Point3& c) { return DotProd(n, c) > off; });
+			if (m.numf == 0)
+				return false;
+			CapHolesWhere(m, [&](const Point3& p) { return fabsf(DotProd(n, p) - off) < tol; });
 		}
-		if (cutStart)
-		{
-			Point3 n(-1.0f, 0.0f, 0.0f);
-			m.Slice(n, 0.0f, MNEPS, false, false);
-		}
-		DeleteFacesWhere(m, [&](const Point3& c) { return (cutStart && c.x < 0.0f) || (cutEnd && c.x > length); });
-		if (m.numf == 0)
-			return false;
-
-		CapHolesWhere(m, [&](const Point3& p)
-		{
-			return (cutStart && fabsf(p.x) < tol) || (cutEnd && fabsf(p.x - length) < tol);
-		});
 		return m.numf > 0;
 	}
 
+	// Give every face of a copy one material ID (1-based; 0 = keep the object's own)
+	void SetMaterialID(MNMesh& m, int mtlID)
+	{
+		if (mtlID <= 0)
+			return;
+		for (int fi = 0; fi < m.numf; ++fi)
+			m.f[fi].material = static_cast<MtlID>(mtlID - 1);
+	}
+
+	// A unit vector at right angles to v
+	Point3 Perpendicular(const Point3& v)
+	{
+		return Normalize(CrossProd(v, fabsf(v.x) < 0.9f ? Point3(1, 0, 0) : Point3(0, 1, 0)));
+	}
+
 	// Edge frame: X along the edge, Z up from the roof surface, Y sideways,
-	// origin at the edge start
-	bool EdgeFrame(MNMesh& mesh, int ei, Matrix3& frame, float& length)
+	// origin at the edge start. An edge without faces uses 'up' (world up).
+	bool EdgeFrame(MNMesh& mesh, int ei, const Point3& up, Matrix3& frame, float& length)
 	{
 		const MNEdge& e = mesh.e[ei];
 		const Point3 p1 = mesh.v[e.v1].p;
@@ -1002,7 +1176,7 @@ namespace
 		if (e.f1 >= 0) z += mesh.GetFaceNormal(e.f1, true);
 		if (e.f2 >= 0) z += mesh.GetFaceNormal(e.f2, true);
 		if (Length(z) < 1e-5f || fabsf(DotProd(Normalize(z), x)) > 0.999f)
-			z = (fabsf(x.z) < 0.999f) ? Point3(0, 0, 1) : Point3(0, 1, 0);
+			z = (fabsf(DotProd(up, x)) < 0.999f) ? up : Perpendicular(x);
 
 		Point3 y = Normalize(CrossProd(z, x));
 		z = CrossProd(x, y);
@@ -1012,6 +1186,42 @@ namespace
 		frame.SetRow(2, z);
 		frame.SetRow(3, p1);
 		return true;
+	}
+
+	// The cut plane at one end of an edge, in edge space.
+	//   v:   the end vertex; xEnd: its x in edge space (0 or the length)
+	//   out: the direction leaving the edge at v (object space)
+	//   neighbours: the other edges at v that also carry copies
+	// With a neighbour, the plane bisects the angle between the two edges (a
+	// mitre), so the copies of both edges meet without a gap or an overlap.
+	// With several, the one that continues this edge most straight is used.
+	// Without one, the plane is square to the edge.
+	CutPlane EndPlane(const MNMesh& mesh, int v, const Point3& out, const std::vector<int>& neighbours,
+		const Matrix3& frame, float xEnd)
+	{
+		Point3 n = out;
+		float best = -2.0f;
+		Point3 bestDir(0, 0, 0);
+		for (int ej : neighbours)
+		{
+			Point3 dir = mesh.v[mesh.e[ej].OtherVert(v)].p - mesh.v[v].p;
+			if (Length(dir) < 1e-6f)
+				continue;
+			dir = Normalize(dir);
+			const float dp = DotProd(out, dir);
+			if (dp > best) { best = dp; bestDir = dir; }
+		}
+		if (best > -2.0f)
+		{
+			const Point3 bisector = out + bestDir;
+			// An edge folding back onto this one gets a square cut
+			if (Length(bisector) > 1e-3f && DotProd(Normalize(bisector), out) > 0.05f)
+				n = Normalize(bisector);
+		}
+
+		// Into edge space (the frame's rows are orthonormal)
+		const Point3 nl(DotProd(n, frame.GetRow(0)), DotProd(n, frame.GetRow(1)), DotProd(n, frame.GetRow(2)));
+		return { nl, nl.x * xEnd }; // the end vertex is at (xEnd, 0, 0)
 	}
 }
 
@@ -1036,29 +1246,66 @@ bool RoofDesigner::PropsForEdge(int ei, RoofDesignerData* d, bool preview, const
 	return node != nullptr;
 }
 
-void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out)
+void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerData* d, const Point3& up,
+	SourceMeshCache& sources, CopyCollector& out)
 {
 	// While editing at the Edge level, selected edges preview the panel values
 	const bool preview = ip && editMod == this && selLevel == SEL_EDGE;
 	const EdgeProps panel = PanelProps(t);
 	INode* panelNode = preview ? pblock->GetINode(pb_edge_object, t) : nullptr;
-	const bool dummies = !rendering && pblock->GetInt(pb_edge_proxy, t) != 0;
+	const bool dummies = !ShowRealObjects() && pblock->GetInt(pb_edge_proxy, t) != 0;
 
+	// First the edges that get copies, so each edge knows its neighbours (for mitres)
+	struct EdgeJob
+	{
+		int ei;
+		const EdgeProps* props;
+		const MNMesh* src;
+	};
+	std::vector<EdgeJob> jobs;
+	std::map<int, std::vector<int>> edgesAtVert; // vertex -> edges with copies
 	for (int ei = 0; ei < mesh.nume; ++ei)
 	{
 		if (mesh.e[ei].GetFlag(MN_DEAD))
 			continue;
-
 		const EdgeProps* props = nullptr;
 		INode* node = nullptr;
 		if (!PropsForEdge(ei, d, preview, panel, panelNode, props, node))
 			continue;
-
 		const MNMesh* src = sources.Get(node, dummies);
+		if (!src)
+			continue;
+		jobs.push_back({ ei, props, src });
+		edgesAtVert[mesh.e[ei].v1].push_back(ei);
+		edgesAtVert[mesh.e[ei].v2].push_back(ei);
+	}
+
+	for (const EdgeJob& job : jobs)
+	{
+		const EdgeProps* props = job.props;
+		const MNMesh* src = job.src;
 		Matrix3 frame;
 		float length;
-		if (!src || !EdgeFrame(mesh, ei, frame, length))
+		if (!EdgeFrame(mesh, job.ei, up, frame, length))
 			continue;
+
+		// Cut planes at both ends (mitred where another edge with copies meets this one)
+		CutPlane ends[2];
+		if (props->trim)
+		{
+			const MNEdge& e = mesh.e[job.ei];
+			const Point3 x = frame.GetRow(0);
+			auto others = [&](int v)
+			{
+				std::vector<int> list;
+				for (int ej : edgesAtVert[v])
+					if (ej != job.ei)
+						list.push_back(ej);
+				return list;
+			};
+			ends[0] = EndPlane(mesh, e.v1, -x, others(e.v1), frame, 0.0f);
+			ends[1] = EndPlane(mesh, e.v2, x, others(e.v2), frame, length);
+		}
 
 		const Matrix3 local = CopyLocalTM(props->rot, props->offset);
 		float spacing = props->spacing;
@@ -1078,8 +1325,9 @@ void RoofDesigner::DistributeAlongEdges(TimeValue t, MNMesh& mesh, RoofDesignerD
 
 			MNMesh copy(*src);
 			copy.Transform(place); // edge space
-			if (props->trim && !CutAndCapToEdge(copy, length))
+			if (props->trim && !ClipConvex(copy, ends, 2, 1e-3f))
 				continue;
+			SetMaterialID(copy, props->mtlID);
 			copy.Transform(frame); // onto the roof
 			out.Add(copy);
 		}
@@ -1105,6 +1353,7 @@ PolyProps RoofDesigner::PolyPanelProps(TimeValue t)
 	p.autoSpacing = pblock->GetInt(pb_poly_auto_spacing, t);
 	p.overlap[0] = pblock->GetFloat(pb_poly_overlap_x, t);
 	p.overlap[1] = pblock->GetFloat(pb_poly_overlap_y, t);
+	p.mtlID      = pblock->GetInt(pb_poly_mtl_id, t);
 	return p;
 }
 
@@ -1156,7 +1405,9 @@ namespace
 		return in;
 	}
 
-	bool MakePolygonFrame(MNMesh& mesh, int fi, PolygonFrame& pf)
+	// up: world up in object space, so "horizontal" and "up the slope" are
+	// the world's even if the roof object is tilted
+	bool MakePolygonFrame(MNMesh& mesh, int fi, const Point3& up, PolygonFrame& pf)
 	{
 		const MNFace& f = mesh.f[fi];
 		if (f.deg < 3)
@@ -1167,10 +1418,10 @@ namespace
 		n = Normalize(n);
 
 		Point3 x;
-		if (fabsf(n.z) < 0.999f)
+		if (fabsf(DotProd(n, up)) < 0.999f)
 		{
 			// Sloped (or a wall): rows run horizontally
-			x = Normalize(CrossProd(Point3(0, 0, 1), n));
+			x = Normalize(CrossProd(up, n));
 		}
 		else
 		{
@@ -1315,13 +1566,69 @@ namespace
 		return out;
 	}
 
+	// A concave cut is capped all at once, so a cap that turns a corner of the
+	// polygon comes out as one bent face. Split such faces along the corner
+	// line - between two of their corners that both lie on the same two cut
+	// planes - so every cap is flat.
+	// firstCap: the first face the capping added
+	void SplitBentCaps(MNMesh& m, int firstCap, const std::vector<CutPlane>& cuts, float tol)
+	{
+		auto onPlane = [&](int v, const CutPlane& pl) { return fabsf(DotProd(pl.n, m.v[v].p) - pl.off) < tol; };
+
+		std::vector<int> todo;
+		for (int f = firstCap; f < m.numf; ++f)
+			todo.push_back(f);
+		for (int guard = 0; !todo.empty() && guard < 10000; ++guard)
+		{
+			const int f = todo.back();
+			todo.pop_back();
+			if (m.f[f].GetFlag(MN_DEAD) || m.f[f].deg < 4)
+				continue;
+			const int deg = m.f[f].deg;
+			std::vector<int> vtx(m.f[f].vtx, m.f[f].vtx + deg);
+
+			// Flat already: one plane holds all its corners
+			bool flat = false;
+			for (const CutPlane& pl : cuts)
+			{
+				bool all = true;
+				for (int k = 0; k < deg && all; ++k)
+					all = onPlane(vtx[k], pl);
+				if (all) { flat = true; break; }
+			}
+			if (flat)
+				continue;
+
+			// Two corners, not neighbours, on the same two planes: split between them
+			bool split = false;
+			for (int a = 0; a < deg && !split; ++a)
+				for (int b = a + 2; b < deg && !split; ++b)
+				{
+					if ((a + deg - b) % deg < 2)
+						continue; // neighbours across the wrap-around
+					int shared = 0;
+					for (const CutPlane& pl : cuts)
+						if (onPlane(vtx[a], pl) && onPlane(vtx[b], pl))
+							++shared;
+					if (shared < 2)
+						continue;
+					int nf = -1, ne = -1;
+					m.SeparateFace(f, a, b, nf, ne);
+					todo.push_back(f);
+					if (nf >= 0)
+						todo.push_back(nf);
+					split = true;
+				}
+		}
+	}
+
 	// Cut a copy (given in polygon space) at the polygon border and cap the
 	// holes the cut leaves. The cut planes stand on the polygon's sides,
 	// perpendicular to the polygon.
 	// Convex polygons are cut one side at a time, so every cap is flat.
 	// Concave polygons are sliced along every side's line first and the parts
-	// outside the polygon removed together; a cap that turns a corner then
-	// isn't flat.
+	// outside the polygon removed together; caps that turn a corner are then
+	// split at the corner, so they are flat too.
 	// Returns false if nothing of the copy is left on the polygon.
 	bool CutAndCapToPolygon(MNMesh& m, const PolygonFrame& pf)
 	{
@@ -1331,9 +1638,8 @@ namespace
 			box.pmax.y <= pf.ymin + tol || box.pmin.y >= pf.ymax - tol)
 			return false; // entirely beside the polygon
 
-		struct Plane { Point3 n; float off; };
-		std::vector<Plane> cuts;
-
+		// One cut plane per side
+		std::vector<CutPlane> sides;
 		const int np = static_cast<int>(pf.pts.size());
 		for (int i = 0; i < np; ++i)
 		{
@@ -1343,54 +1649,47 @@ namespace
 			if (len < 1e-6f)
 				continue;
 			// Outward normal of a counter-clockwise polygon's side
-			Point3 n((b.y - a.y) / len, -(b.x - a.x) / len, 0.0f);
-			const float off = n.x * a.x + n.y * a.y;
+			const Point3 n((b.y - a.y) / len, -(b.x - a.x) / len, 0.0f);
+			sides.push_back({ n, n.x * a.x + n.y * a.y });
+		}
 
+		if (pf.convex)
+			return ClipConvex(m, sides.data(), static_cast<int>(sides.size()), tol);
+
+		// Concave: slice along every side the copy crosses, then remove what is
+		// outside the polygon
+		std::vector<CutPlane> cuts;
+		for (const CutPlane& side : sides)
+		{
+			Point3 n = side.n;
 			float lo, hi;
 			PlaneRange(m, n, lo, hi);
-			if (hi <= off + tol)
-				continue; // wholly on the inner side of this side
-			if (lo >= off - tol)
-			{
-				if (pf.convex)
-					return false; // wholly outside
-				continue;
-			}
-
-			m.Slice(n, off, MNEPS, false, false);
-			if (pf.convex)
-			{
-				DeleteFacesWhere(m, [&](const Point3& c) { return DotProd(n, c) > off; });
-				if (m.numf == 0)
-					return false;
-				CapHolesWhere(m, [&](const Point3& p) { return fabsf(DotProd(n, p) - off) < tol; });
-			}
-			else
-				cuts.push_back({ n, off });
+			if (hi <= side.off + tol || lo >= side.off - tol)
+				continue; // doesn't cross this side's line
+			m.Slice(n, side.off, MNEPS, false, false);
+			cuts.push_back(side);
 		}
-
-		if (!pf.convex)
+		if (cuts.empty())
 		{
-			if (cuts.empty())
-			{
-				// Crosses no side: wholly inside or wholly outside
-				Point3 c(0, 0, 0);
-				int count = 0;
-				for (int i = 0; i < m.numv; ++i)
-					if (!m.v[i].GetFlag(MN_DEAD)) { c += m.v[i].p; ++count; }
-				return count > 0 && InsidePolygon(pf.pts, Point2(c.x / count, c.y / count), tol);
-			}
-			DeleteFacesWhere(m, [&](const Point3& c) { return !InsidePolygon(pf.pts, Point2(c.x, c.y), 0.0f); });
-			if (m.numf == 0)
-				return false;
-			CapHolesWhere(m, [&](const Point3& p)
-			{
-				for (const Plane& pl : cuts)
-					if (fabsf(DotProd(pl.n, p) - pl.off) < tol)
-						return true;
-				return false;
-			});
+			// Crosses no side: wholly inside or wholly outside
+			Point3 c(0, 0, 0);
+			int count = 0;
+			for (int i = 0; i < m.numv; ++i)
+				if (!m.v[i].GetFlag(MN_DEAD)) { c += m.v[i].p; ++count; }
+			return count > 0 && InsidePolygon(pf.pts, Point2(c.x / count, c.y / count), tol);
 		}
+		DeleteFacesWhere(m, [&](const Point3& c) { return !InsidePolygon(pf.pts, Point2(c.x, c.y), 0.0f); });
+		if (m.numf == 0)
+			return false;
+		const int firstCap = m.numf;
+		CapHolesWhere(m, [&](const Point3& p)
+		{
+			for (const CutPlane& pl : cuts)
+				if (fabsf(DotProd(pl.n, p) - pl.off) < tol)
+					return true;
+			return false;
+		});
+		SplitBentCaps(m, firstCap, cuts, tol);
 		return m.numf > 0;
 	}
 
@@ -1435,13 +1734,14 @@ bool RoofDesigner::PropsForPoly(int fi, RoofDesignerData* d, bool preview, const
 	return node != nullptr;
 }
 
-void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesignerData* d, SourceMeshCache& sources, CopyCollector& out)
+void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesignerData* d, const Point3& up,
+	SourceMeshCache& sources, CopyCollector& out)
 {
 	// While editing at the Polygon level, selected polygons preview the panel values
 	const bool preview = ip && editMod == this && selLevel == SEL_POLY;
 	const PolyProps panel = PolyPanelProps(t);
 	INode* panelNode = preview ? pblock->GetINode(pb_poly_object, t) : nullptr;
-	const bool dummies = !rendering && pblock->GetInt(pb_poly_proxy, t) != 0;
+	const bool dummies = !ShowRealObjects() && pblock->GetInt(pb_poly_proxy, t) != 0;
 
 	for (int fi = 0; fi < mesh.numf; ++fi)
 	{
@@ -1455,7 +1755,7 @@ void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesigne
 
 		const MNMesh* src = sources.Get(node, dummies);
 		PolygonFrame pf;
-		if (!src || !MakePolygonFrame(mesh, fi, pf))
+		if (!src || !MakePolygonFrame(mesh, fi, up, pf))
 			continue;
 
 		const Matrix3 local = CopyLocalTM(props->rot, props->offset);
@@ -1469,6 +1769,7 @@ void RoofDesigner::DistributeOverPolygons(TimeValue t, MNMesh& mesh, RoofDesigne
 			copy.Transform(place); // polygon space
 			if (props->trim && !CutAndCapToPolygon(copy, pf))
 				continue;
+			SetMaterialID(copy, props->mtlID);
 			copy.Transform(pf.frame); // onto the roof
 			out.Add(copy);
 		}
@@ -1507,9 +1808,167 @@ int RoofDesigner::RenderEnd(TimeValue /*t*/)
 	return 1;
 }
 
+//--- Scene callbacks ---------------------------------------------------------
+// Interactive renderers (ActiveShade) don't call RenderBegin, so their on/off
+// notifications switch the dummies for the real objects instead. The roof
+// node's rotation decides which way is up; an object-space modifier isn't
+// re-evaluated when its node turns, so node transform changes are watched too.
+
+namespace
+{
+	bool activeShadeFrameBuffer = false;
+	bool activeShadeViewport = false;
+
+	void UpdateInteractiveRendering()
+	{
+		const bool on = activeShadeFrameBuffer || activeShadeViewport;
+		if (on == RoofDesigner::interactiveRendering)
+			return;
+		RoofDesigner::interactiveRendering = on;
+		for (RoofDesigner* mod : RoofDesigner::Instances())
+			if (mod->AnyDummies())
+				mod->NotifyCopiesChanged();
+	}
+
+	void OnActiveShadeFrameBuffer(void* /*param*/, NotifyInfo* info)
+	{
+		if (BOOL* on = GetNotifyParam<NOTIFY_ACTIVESHADE_IN_FRAMEBUFFER_TOGGLED>(info))
+			activeShadeFrameBuffer = *on != FALSE;
+		UpdateInteractiveRendering();
+	}
+
+	void OnActiveShadeViewport(void* /*param*/, NotifyInfo* info)
+	{
+		if (BOOL* on = GetNotifyParam<NOTIFY_POST_ACTIVESHADE_IN_VIEWPORT_TOGGLED>(info))
+			activeShadeViewport = *on != FALSE;
+		UpdateInteractiveRendering();
+	}
+
+	// World up (+Z) in the object space of a node: the direction in which
+	// world height grows fastest, so "horizontal" stays horizontal in the world
+	Point3 ObjectSpaceUp(const Matrix3& objectTM)
+	{
+		Point3 up(objectTM.GetRow(0).z, objectTM.GetRow(1).z, objectTM.GetRow(2).z);
+		return (LengthSquared(up) > 1e-12f) ? Normalize(up) : Point3(0, 0, 1);
+	}
+
+	// Collects the nodes that (through derived objects) use a modifier
+	class NodeCollector : public DependentEnumProc
+	{
+	public:
+		std::vector<INode*> nodes;
+		int proc(ReferenceMaker* rmaker) override
+		{
+			if (rmaker && rmaker->SuperClassID() == BASENODE_CLASS_ID)
+			{
+				nodes.push_back(static_cast<INode*>(rmaker));
+				return DEP_ENUM_SKIP;
+			}
+			return DEP_ENUM_CONTINUE;
+		}
+	};
+
+	// The node a modifier's ModContext belongs to. ModifyObject gets no node
+	// for object-space modifiers, so it is looked up through the dependents.
+	INode* NodeForModContext(Modifier* mod, const ModContext* mc)
+	{
+		NodeCollector collect;
+		mod->DoEnumDependents(&collect);
+		for (INode* node : collect.nodes)
+		{
+			Object* obj = node->GetObjectRef();
+			while (obj && obj->SuperClassID() == GEN_DERIVOB_CLASS_ID)
+			{
+				IDerivedObject* dobj = static_cast<IDerivedObject*>(obj);
+				for (int i = 0; i < dobj->NumModifiers(); ++i)
+					if (dobj->GetModifier(i) == mod && dobj->GetModContext(i) == mc)
+						return node;
+				obj = dobj->GetObjRef();
+			}
+		}
+		return nullptr;
+	}
+
+	// Re-evaluates the RoofDesigners on a node (and its children) whose up changed
+	void CheckNodeUp(INode* node, TimeValue t, std::set<RoofDesigner*>& changed)
+	{
+		if (!node)
+			return;
+		Object* obj = node->GetObjectRef();
+		while (obj && obj->SuperClassID() == GEN_DERIVOB_CLASS_ID)
+		{
+			IDerivedObject* dobj = static_cast<IDerivedObject*>(obj);
+			for (int i = 0; i < dobj->NumModifiers(); ++i)
+			{
+				Modifier* m = dobj->GetModifier(i);
+				if (!m || m->ClassID() != RoofDesigner_CLASS_ID)
+					continue;
+				ModContext* mc = dobj->GetModContext(i);
+				RoofDesignerData* d = mc ? static_cast<RoofDesignerData*>(mc->localData) : nullptr;
+				if (d && !Near(d->lastUp, ObjectSpaceUp(node->GetObjectTM(t)), 1e-4f))
+					changed.insert(static_cast<RoofDesigner*>(m));
+			}
+			obj = dobj->GetObjRef();
+		}
+		for (int c = 0; c < node->NumberOfChildren(); ++c)
+			CheckNodeUp(node->GetChildNode(c), t, changed);
+	}
+
+	class NodeTransformWatcher : public INodeEventCallback
+	{
+	public:
+		void ControllerStructured(NodeKeyTab& nodes) override { Check(nodes); }
+		void ControllerOtherEvent(NodeKeyTab& nodes) override { Check(nodes); }
+		void LinkChanged(NodeKeyTab& nodes) override { Check(nodes); }
+
+	private:
+		void Check(NodeKeyTab& nodes)
+		{
+			if (RoofDesigner::Instances().empty())
+				return;
+			const TimeValue t = GetCOREInterface()->GetTime();
+			std::set<RoofDesigner*> changed;
+			for (int i = 0; i < nodes.Count(); ++i)
+				CheckNodeUp(NodeEventNamespace::GetNodeByKey(nodes[i]), t, changed);
+			for (RoofDesigner* mod : changed)
+				mod->NotifyCopiesChanged();
+		}
+	};
+
+	NodeTransformWatcher nodeWatcher;
+	SceneEventNamespace::CallbackKey nodeWatcherKey = 0;
+	bool sceneCallbacksOn = false;
+
+	void RegisterSceneCallbacks()
+	{
+		if (sceneCallbacksOn)
+			return;
+		sceneCallbacksOn = true;
+		RegisterNotification(OnActiveShadeFrameBuffer, nullptr, NOTIFY_ACTIVESHADE_IN_FRAMEBUFFER_TOGGLED);
+		RegisterNotification(OnActiveShadeViewport, nullptr, NOTIFY_POST_ACTIVESHADE_IN_VIEWPORT_TOGGLED);
+		if (ISceneEventManager* sem = GetISceneEventManager())
+			nodeWatcherKey = sem->RegisterCallback(&nodeWatcher, FALSE, 0, FALSE);
+	}
+
+	void UnregisterSceneCallbacks()
+	{
+		if (!sceneCallbacksOn)
+			return;
+		sceneCallbacksOn = false;
+		UnRegisterNotification(OnActiveShadeFrameBuffer, nullptr, NOTIFY_ACTIVESHADE_IN_FRAMEBUFFER_TOGGLED);
+		UnRegisterNotification(OnActiveShadeViewport, nullptr, NOTIFY_POST_ACTIVESHADE_IN_VIEWPORT_TOGGLED);
+		if (nodeWatcherKey)
+		{
+			if (ISceneEventManager* sem = GetISceneEventManager())
+				sem->UnRegisterCallback(nodeWatcherKey);
+			nodeWatcherKey = 0;
+		}
+	}
+}
+
 //--- Evaluation --------------------------------------------------------------
 
-void RoofDesigner::ModifyObject(TimeValue t, ModContext& mc, ObjectState* os, INode* /*node*/)
+void RoofDesigner::ModifyObject(TimeValue t, ModContext& mc, ObjectState* os, INode* /*node: always null for an OSM*/)
 {
 	if (!os->obj->IsSubClassOf(polyObjectClassID))
 		return;
@@ -1552,17 +2011,29 @@ void RoofDesigner::ModifyObject(TimeValue t, ModContext& mc, ObjectState* os, IN
 
 	// Add copies of the edge and polygon objects. They are appended after the
 	// roof, so roof edge and face indices (and the selection above) stay valid.
+	// World up in the roof's object space: "along the slope" and "up" follow
+	// the world, not the roof object's own Z
+	Interval upValid = FOREVER;
+	Point3 up(0, 0, 1);
+	if (INode* node = NodeForModContext(this, &mc))
+		up = ObjectSpaceUp(node->GetObjectTM(t, &upValid));
+	d->lastUp = up;
+
+	// Settings follow their edges / polygons if the numbers changed below
+	d->ResolveSaved(mesh);
+
 	if (pblock)
 	{
 		SourceMeshCache sources(t, mesh);
 		CopyCollector copies;
-		DistributeAlongEdges(t, mesh, d, sources, copies);
-		DistributeOverPolygons(t, mesh, d, sources, copies);
+		DistributeAlongEdges(t, mesh, d, up, sources, copies);
+		DistributeOverPolygons(t, mesh, d, up, sources, copies);
 		copies.AppendTo(mesh);
 	}
 
 	pobj->SetChannelValidity(SELECT_CHAN_NUM, pobj->ChannelValidity(t, SELECT_CHAN_NUM));
-	const Interval nodesValid = NodesValidity(t);
+	Interval nodesValid = NodesValidity(t);
+	nodesValid &= upValid;
 	pobj->UpdateValidity(GEOM_CHAN_NUM, nodesValid);
 	pobj->UpdateValidity(TOPO_CHAN_NUM, nodesValid);
 	pobj->UpdateValidity(TEXMAP_CHAN_NUM, nodesValid);
@@ -1718,9 +2189,14 @@ void RoofDesigner::SaveToSelectedEdges()
 		if (!d || !d->edgeSel.NumberSet())
 			continue;
 		theHold.Put(new EdgePropsRestore(this, d));
+		const MNMesh* m = d->GetMesh();
 		for (int e = 0; e < d->edgeSel.GetSize(); ++e)
 			if (d->edgeSel[e])
-				d->edgeProps[e] = p;
+			{
+				EdgeProps& saved = d->edgeProps[e] = p;
+				if (m && e < m->nume)
+					SetSignature(*m, e, saved);
+			}
 	}
 	nodes.DisposeTemporary();
 
@@ -1800,6 +2276,7 @@ void RoofDesigner::LoadSelectedEdgeSettings()
 	pblock->SetValue(pb_edge_offset_z, t, found->offset[2]);
 	pblock->SetValue(pb_edge_auto_spacing, t, found->autoSpacing);
 	pblock->SetValue(pb_edge_overlap, t, found->overlap);
+	pblock->SetValue(pb_edge_mtl_id, t, found->mtlID);
 	theHold.Resume();
 }
 
@@ -1826,9 +2303,14 @@ void RoofDesigner::SaveToSelectedPolys()
 		if (!d || !d->faceSel.NumberSet())
 			continue;
 		theHold.Put(new PolyPropsRestore(this, d));
+		const MNMesh* m = d->GetMesh();
 		for (int f = 0; f < d->faceSel.GetSize(); ++f)
 			if (d->faceSel[f])
-				d->polyProps[f] = p;
+			{
+				PolyProps& saved = d->polyProps[f] = p;
+				if (m && f < m->numf)
+					SetSignature(*m, f, saved);
+			}
 	}
 	nodes.DisposeTemporary();
 
@@ -1910,6 +2392,7 @@ void RoofDesigner::LoadSelectedPolySettings()
 	pblock->SetValue(pb_poly_auto_spacing, t, found->autoSpacing);
 	pblock->SetValue(pb_poly_overlap_x, t, found->overlap[0]);
 	pblock->SetValue(pb_poly_overlap_y, t, found->overlap[1]);
+	pblock->SetValue(pb_poly_mtl_id, t, found->mtlID);
 	theHold.Resume();
 }
 
@@ -2319,12 +2802,13 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 	d->faceSel.Save(isave);
 	isave->EndChunk();
 
-	// Per-edge settings (v4): number of records, then for each:
-	// edge, node, spacing, count, trim, rot[3], offset[3], autoSpacing, overlap
+	// Per-edge settings (v5): number of records, then for each:
+	// edge, node, spacing, count, trim, rot[3], offset[3], autoSpacing, overlap,
+	// mtlID, hasSig, sig[2]
 	if (!d->edgeProps.empty())
 	{
 		ULONG nb;
-		isave->BeginChunk(EDGEPROPS_V4_CHUNK);
+		isave->BeginChunk(EDGEPROPS_V5_CHUNK);
 		int records = static_cast<int>(d->edgeProps.size());
 		isave->Write(&records, sizeof(records), &nb);
 		for (const auto& kv : d->edgeProps)
@@ -2340,16 +2824,20 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 			isave->Write(p.offset, sizeof(p.offset), &nb);
 			isave->Write(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
 			isave->Write(&p.overlap, sizeof(p.overlap), &nb);
+			isave->Write(&p.mtlID, sizeof(p.mtlID), &nb);
+			isave->Write(&p.hasSig, sizeof(p.hasSig), &nb);
+			isave->Write(p.sig, sizeof(p.sig), &nb);
 		}
 		isave->EndChunk();
 	}
 
-	// Per-polygon settings (v2): number of records, then for each:
-	// face, node, spacing[2], stagger, trim, rot[3], offset[3], autoSpacing, overlap[2]
+	// Per-polygon settings (v3): number of records, then for each:
+	// face, node, spacing[2], stagger, trim, rot[3], offset[3], autoSpacing, overlap[2],
+	// mtlID, hasSig, sigCenter, sigDeg
 	if (!d->polyProps.empty())
 	{
 		ULONG nb;
-		isave->BeginChunk(POLYPROPS_V2_CHUNK);
+		isave->BeginChunk(POLYPROPS_V3_CHUNK);
 		int records = static_cast<int>(d->polyProps.size());
 		isave->Write(&records, sizeof(records), &nb);
 		for (const auto& kv : d->polyProps)
@@ -2365,6 +2853,10 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 			isave->Write(p.offset, sizeof(p.offset), &nb);
 			isave->Write(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
 			isave->Write(p.overlap, sizeof(p.overlap), &nb);
+			isave->Write(&p.mtlID, sizeof(p.mtlID), &nb);
+			isave->Write(&p.hasSig, sizeof(p.hasSig), &nb);
+			isave->Write(&p.sigCenter, sizeof(p.sigCenter), &nb);
+			isave->Write(&p.sigDeg, sizeof(p.sigDeg), &nb);
 		}
 		isave->EndChunk();
 	}
@@ -2372,11 +2864,13 @@ IOResult RoofDesigner::SaveLocalData(ISave* isave, LocalModData* ld)
 	return IO_OK;
 }
 
-// version: 1 = no auto spacing, 2 = adds auto spacing and overlap.
-// Fields an older version lacks keep their defaults (auto spacing off).
+// version: 1 = no auto spacing, 2 = adds auto spacing and overlap,
+// 3 = adds material ID and position.
+// Fields an older version lacks keep their defaults (auto spacing off, no position).
 static IOResult LoadPolyProps(ILoad* iload, PolyPropsMap& props, int version)
 {
 	const bool hasAuto = version >= 2;
+	const bool hasSig = version >= 3;
 	ULONG nb;
 	int records = 0;
 	IOResult res = iload->Read(&records, sizeof(records), &nb);
@@ -2393,15 +2887,21 @@ static IOResult LoadPolyProps(ILoad* iload, PolyPropsMap& props, int version)
 		if (res == IO_OK) res = iload->Read(p.offset, sizeof(p.offset), &nb);
 		if (res == IO_OK && hasAuto) res = iload->Read(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
 		if (res == IO_OK && hasAuto) res = iload->Read(p.overlap, sizeof(p.overlap), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(&p.mtlID, sizeof(p.mtlID), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(&p.hasSig, sizeof(p.hasSig), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(&p.sigCenter, sizeof(p.sigCenter), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(&p.sigDeg, sizeof(p.sigDeg), &nb);
 		if (res == IO_OK) props[face] = p;
 	}
 	return res;
 }
 
-// version: 1 = no count/trim, 2 = adds count, 3 = adds trim, 4 = adds auto spacing.
+// version: 1 = no count/trim, 2 = adds count, 3 = adds trim, 4 = adds auto spacing,
+// 5 = adds material ID and position.
 // Fields an older version lacks keep their defaults (count 0 = fit, trim off, auto off).
 static IOResult LoadEdgeProps(ILoad* iload, EdgePropsMap& props, int version)
 {
+	const bool hasSig = version >= 5;
 	const bool hasCount = version >= 2;
 	const bool hasTrim = version >= 3;
 	const bool hasAuto = version >= 4;
@@ -2421,6 +2921,9 @@ static IOResult LoadEdgeProps(ILoad* iload, EdgePropsMap& props, int version)
 		if (res == IO_OK) res = iload->Read(p.offset, sizeof(p.offset), &nb);
 		if (res == IO_OK && hasAuto) res = iload->Read(&p.autoSpacing, sizeof(p.autoSpacing), &nb);
 		if (res == IO_OK && hasAuto) res = iload->Read(&p.overlap, sizeof(p.overlap), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(&p.mtlID, sizeof(p.mtlID), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(&p.hasSig, sizeof(p.hasSig), &nb);
+		if (res == IO_OK && hasSig) res = iload->Read(p.sig, sizeof(p.sig), &nb);
 		if (res == IO_OK) props[edge] = p;
 	}
 	return res;
@@ -2442,8 +2945,10 @@ IOResult RoofDesigner::LoadLocalData(ILoad* iload, LocalModData** pld)
 		case EDGEPROPS_V2_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 2); break;
 		case EDGEPROPS_V3_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 3); break;
 		case EDGEPROPS_V4_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 4); break;
+		case EDGEPROPS_V5_CHUNK: res = LoadEdgeProps(iload, d->edgeProps, 5); break;
 		case POLYPROPS_CHUNK:    res = LoadPolyProps(iload, d->polyProps, 1); break;
 		case POLYPROPS_V2_CHUNK: res = LoadPolyProps(iload, d->polyProps, 2); break;
+		case POLYPROPS_V3_CHUNK: res = LoadPolyProps(iload, d->polyProps, 3); break;
 		}
 		iload->CloseChunk();
 		if (res != IO_OK)
