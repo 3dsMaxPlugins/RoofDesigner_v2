@@ -7,8 +7,14 @@ places copies along the edges or over the polygons.
 ![Rendered roof](sample_image/sample_image.jpg)
 *Render: ridge caps placed along the ridge edges, tiles placed over the roof polygons.*
 
+![Cross-gable roof, front view](sample_image/sample_image_2.jpg)
+*Front view of a cross-gable roof: tiles are cut and capped flush with the roof edges, and ridge caps run along both ridges.*
+
+![Cross-gable roof, top view](sample_image/sample_image_3.jpg)
+*Top view: on each roof polygon the rows stay level and run up the slope, and tiles are cut along the valleys where the two roofs meet.*
+
 ![Roof in the viewport](sample_image/viewport_display.png)
-*The same scene in the viewport, with Viewport Dummy Boxes on: each copy is shown as a box the size of the object.*
+*A roof in the viewport with Viewport Dummy Boxes on: each copy is shown as a box the size of the object.*
 
 ## Features
 
