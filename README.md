@@ -73,6 +73,9 @@ places copies along the edges or over the polygons.
 
 ## Installing
 
+Download the provided .zip file from this repository. 
+OR:
+
 1. Build the plugin (see below), or get a built `RoofDesigner.dlm`.
 2. In 3ds Max, open **Customize > Configure System Paths > 3rd Party Plug-Ins**
    and add the folder containing `RoofDesigner.dlm` (and its `en-US` folder).
